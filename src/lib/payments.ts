@@ -26,6 +26,12 @@ export interface CheckoutOptions {
   title: string;
   /** Authoritative amount in minor units (kobo for NGN, cents for USD). */
   amountMinor: number;
+  /** Seller's list amount before the platform fee, for a price breakdown. */
+  listAmountMinor?: number;
+  /** Platform fee in minor units, for display only. */
+  feeMinor?: number;
+  /** Who absorbs the platform fee. */
+  feePayer?: 'seller' | 'buyer';
   currency: CheckoutCurrency;
   free: boolean;
   /** The server's configured default. May not be able to charge this currency. */
@@ -95,6 +101,9 @@ export interface PayoutAccount {
   bankCode: string | null;
   accountName: string | null;
   accountLast4: string | null;
+  provider?: string;
+  payoutsEnabled?: boolean;
+  ready?: boolean;
 }
 
 export async function savePayoutAccount(bankCode: string, accountNumber: string): Promise<PayoutAccount> {
@@ -222,8 +231,17 @@ export interface CurrencyBalance {
   pendingCents: number;
   /** Total credited from sales. */
   lifetimeCents: number;
-  /** Only USD can be withdrawn through Stripe Connect today. */
+  /** Only NGN can be withdrawn through Paystack today. */
   withdrawable: boolean;
+}
+
+export interface PayoutAccountInfo {
+  provider: string;
+  bankCode: string | null;
+  accountName: string | null;
+  accountLast4: string | null;
+  payoutsEnabled: boolean;
+  ready: boolean;
 }
 
 export interface BalanceResponse {
@@ -237,10 +255,11 @@ export interface BalanceResponse {
   lifetimeCents: number;
   balances?: CurrencyBalance[];
   withdrawableCurrencies?: string[];
-  /** True while Stripe payouts are paused. Earnings are still credited. */
+  /** True while payouts are paused. Balances and history stay visible. */
   payoutsComingSoon?: boolean;
   holdDays: number;
   minWithdrawalCents: number;
+  payoutAccount?: PayoutAccountInfo | null;
   payouts: CreatorPayout[];
   earnings: CreatorEarning[];
 }
@@ -254,17 +273,57 @@ export async function getCreatorBalance(): Promise<BalanceResponse> {
   return data;
 }
 
-/** Moves money from the platform balance to the creator's connected Stripe account. */
-export function requestWithdrawal(amountCents: number): Promise<{
+/** Moves money from the Kith balance to the creator's Paystack bank account. */
+export function requestWithdrawal(amountCents: number, currency: CheckoutCurrency = 'NGN'): Promise<{
   payoutId: string;
   status: string;
   amountCents: number;
   currency: string;
+  message?: string;
 }> {
-  return request<{ payoutId: string; status: string; amountCents: number; currency: string }>(
-    '/api/payments/withdraw',
-    { method: 'POST', body: { amountCents } },
-  );
+  return request<{
+    payoutId: string;
+    status: string;
+    amountCents: number;
+    currency: string;
+    message?: string;
+  }>('/api/payments/withdraw', { method: 'POST', body: { amountCents, currency } });
+}
+
+export type RefundReason =
+  | 'damaged'
+  | 'not_as_described'
+  | 'not_received'
+  | 'duplicate'
+  | 'changed_mind'
+  | 'other';
+
+export interface RefundResult {
+  refunds: Array<{
+    id: string;
+    orderItemId: string;
+    amountCents: number;
+    creatorAmountCents: number;
+    status: string;
+    providerRefundId: string | null;
+    productId: string;
+  }>;
+  refundedCents: number;
+  orderStatus: OrderStatus['status'];
+}
+
+/**
+ * Refunds one order item, or the whole order when the creator owns every item.
+ * Omit `orderItemId` for a full-order refund and `amountCents` for the remaining amount.
+ */
+export function requestRefund(input: {
+  orderId: string;
+  orderItemId?: string;
+  amountCents?: number;
+  reason?: RefundReason;
+  note?: string;
+}): Promise<RefundResult> {
+  return request<RefundResult>('/api/payments/refund', { method: 'POST', body: input });
 }
 
 export function getOrderStatus(orderId: string): Promise<OrderStatus> {
@@ -428,6 +487,20 @@ export const PAYMENT_CURRENCY: CheckoutCurrency = 'NGN';
 export const DEFAULT_CURRENCY = PAYMENT_CURRENCY;
 
 /**
+ * Mirrors the server's default `PLATFORM_FEE_BPS` (1000 = 10%). Display only: checkout always uses
+ * the amount the server returns. Keep this in step if the deployment changes the fee.
+ */
+export const PLATFORM_FEE_PERCENT = 10;
+
+/** Platform fee in minor units, matching `computeFee` on the server (round half up). */
+export function computePlatformFeeCents(amountMinor: number): number {
+  if (!Number.isFinite(amountMinor) || amountMinor <= 0) return 0;
+  const basisPoints = Math.round(PLATFORM_FEE_PERCENT * 100);
+  // Integer arithmetic mirrors the server's BigInt `computeFee` and avoids float drift.
+  return Math.floor((Math.round(amountMinor) * basisPoints + 5_000) / 10_000);
+}
+
+/**
  * Converts a major-unit price typed by a seller (dollars/naira) to integer minor units.
  * Parses the decimal text so 19.99 never becomes 1998.9999999999998.
  */
@@ -452,10 +525,17 @@ export function formatPrice(minor: number, currency?: string | null): string {
       ? currency.trim().toUpperCase()
       : PAYMENT_CURRENCY;
   const amount = (Number.isFinite(minor) ? minor : 0) / 100;
+  // Whole amounts read cleaner without trailing ".00" — most naira prices are whole.
+  const digits = Number.isInteger(amount) ? 0 : 2;
   try {
-    return new Intl.NumberFormat('en-NG', { style: 'currency', currency: code }).format(amount);
+    return new Intl.NumberFormat('en-NG', {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(amount);
   } catch {
-    return `${code} ${amount.toFixed(2)}`;
+    return `${code} ${amount.toFixed(digits)}`;
   }
 }
 

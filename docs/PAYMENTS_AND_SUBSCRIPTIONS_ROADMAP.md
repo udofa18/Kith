@@ -8,17 +8,17 @@ SaaS checklist.
 
 | Status | Meaning |
 | --- | --- |
-| **Live** | Real Paystack checkout, server-side pricing and fulfilment exist. Creator earnings accrue to the ledger; payouts are paused while Stripe is coming soon. |
+| **Live** | Real Paystack checkout, server-side pricing and fulfilment exist. Creator earnings accrue to the ledger and are withdrawable as Paystack NGN transfers. |
 | **Partial** | Types, UI copy or schema exist, but no working money path. |
 | **Not built** | No schema or UI yet; listed because the surrounding feature is a natural paid surface. |
 
 **Payment engine today** — `api/_lib/payments.ts` (canonical), `src/lib/payments.ts` (client).
 Checkout kinds: `product`, `event_ticket`, `event_boost`, `product_boost`, `community_membership`.
 Paystack is the active checkout provider for NGN and USD. Stripe remains wired for in-flight
-payments but its checkout and payout UI show "Coming soon". Both providers share the same order,
-commission, fulfilment and ledger code (see `docs/PAYSTACK.md`). Platform fee defaults to 10%
-(`PLATFORM_FEE_BPS`), creator funds are held 7 days (`PAYOUT_HOLD_DAYS`), and payouts will go through
-Stripe Connect + the creator ledger once re-enabled.
+payments but its checkout UI shows "Coming soon". Both providers share the same order, commission,
+fulfilment and ledger code (see `docs/PAYSTACK.md`). Platform fee defaults to 10%
+(`PLATFORM_FEE_BPS`), creator funds are held 7 days (`PAYOUT_HOLD_DAYS`), and payouts go through
+Paystack transfer recipients + the creator ledger. Set `PAYOUTS_COMING_SOON=true` to pause withdrawals.
 
 ---
 
@@ -34,7 +34,8 @@ provider or a second checkout flow.
 | Paid event tickets | `src/pages/EventDetails.tsx`, `EventRegistration.paid` | Creates a registration after confirmation. |
 | Event boosts | `src/components/events/BoostEventModal.tsx` | `feed_3d` $9, `spotlight_3d` $29, `spotlight_7d` $59. |
 | Product boosts / promoted listings | `src/pages/Dashboard.tsx` | `promo_7d` $5, `promo_30d` $15. Promoted products rank higher (`src/features/feed/ranking/score.ts`). |
-| Creator balances & withdrawals | `supabase/migrations/20261107000000_creator_balances.sql`, `/payouts` | Ledger, balance, 7-day hold. Withdrawals are paused while Stripe payouts are coming soon. |
+| Creator balances & withdrawals | `supabase/migrations/20261107000000_creator_balances.sql`, `/studio/payouts` | Ledger, balance, 7-day hold and live Paystack NGN transfers (₦1,000 minimum). |
+| Creator Studio | `/studio`, `supabase/migrations/20261127000000_creator_studio.sql` | Overview, listings, orders, refunds, customers, payouts and storefront settings. |
 | Purchase library | `/library`, `src/features/settings/sections/BillingSection.tsx` | Read-only view of orders and entitlements. |
 
 **Not monetizable as-is:** `event_boost` and `product_boost` are platform revenue only — the seller

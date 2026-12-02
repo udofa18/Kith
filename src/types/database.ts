@@ -261,6 +261,26 @@ export interface Database {
           category: string | null;
           tags: string[] | null;
           price: number | null;
+          cover_url: string | null;
+          price_cents: number;
+          currency: string;
+          fee_payer: string;
+          pricing_mode: string;
+          deposit_percent: number | null;
+          deposit_amount_cents: number | null;
+          min_hours: number | null;
+          sales_count: number;
+          rating_avg: number;
+          rating_count: number;
+          status: string;
+          visibility: string;
+          tagline: string | null;
+          what_included: string[];
+          license: string | null;
+          refund_policy: string | null;
+          published_at: string | null;
+          updated_at: string | null;
+          promoted_until: string | null;
           created_at: string | null;
         };
         Insert: Partial<Database['public']['Tables']['products']['Row']> & {

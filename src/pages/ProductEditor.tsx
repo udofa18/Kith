@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { addDoc, collection, doc, getDoc, updateDoc } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytesResumable } from '../lib/storage';
+import { useQueryClient } from '@tanstack/react-query';
 import { onAuthStateChanged } from 'firebase/auth';
 import { toast } from 'react-hot-toast';
 import {
@@ -11,7 +10,9 @@ import {
   ArrowRight,
   ArrowUp,
   CheckCircle2,
+  Eye,
   FileText,
+  Heart,
   Image as ImageIcon,
   Loader2,
   Plus,
@@ -20,17 +21,30 @@ import {
   UploadCloud,
   Wallet,
 } from 'lucide-react';
-import { auth, db } from '../firebase';
+import { auth } from '../firebase';
+import { getDownloadURL, ref, uploadBytesResumable } from '../lib/storage';
 import { generateProductDescription } from '../services/geminiService';
-import { Badge, Button, Card, EmptyState, Field, Input, Skeleton, Textarea } from '../components/ui';
-import { PRODUCT_TYPES } from '../lib/marketplace';
-import { loadLessons, LessonInput, syncLessons, syncProductToStore } from '../lib/productSync';
-import { formatPrice, PAYMENT_CURRENCY, toMinorUnits, type CheckoutCurrency } from '../lib/payments';
+import { Badge, Button, Card, Dialog, EmptyState, Field, Input, Skeleton, Textarea } from '../components/ui';
+import { makeProductSlug, PRODUCT_FAMILIES, PRODUCT_TYPES } from '../lib/marketplace';
+import {
+  loadLessons,
+  loadProductFile,
+  loadProductForEdit,
+  saveProductRecord,
+  syncLessons,
+  syncProductFile,
+  type LessonInput,
+} from '../lib/productSync';
+import { formatPrice, PAYMENT_CURRENCY, PLATFORM_FEE_PERCENT, computePlatformFeeCents, toMinorUnits, type CheckoutCurrency } from '../lib/payments';
+import { deleteStudioProduct } from '../lib/studio';
+import PublishChecklist, { type PublishCheckItem } from '../features/studio/PublishChecklist';
 import { cn } from '../lib/cn';
 
-const STEPS = ['Details', 'Files & cover', 'Curriculum', 'Price & publish'] as const;
-const PLATFORM_FEE_PERCENT = 10;
+const STEPS = ['Details', 'Delivery', 'Curriculum', 'Price & publish'] as const;
 const TYPES = PRODUCT_TYPES.filter(t => t.id !== 'all');
+const DRAFT_PREFIX = 'kith:product-draft:';
+
+type EditorStatus = 'draft' | 'published' | 'paused' | 'archived';
 
 interface FormState {
   title: string;
@@ -38,11 +52,25 @@ interface FormState {
   productType: string;
   description: string;
   tags: string;
+  whatIncluded: string;
+  license: string;
+  refundPolicy: string;
   fileUrl: string;
   fileName: string;
+  fileSize: number;
+  fileType: string;
   previewImage: string;
   price: string;
   currency: CheckoutCurrency;
+  feePayer: 'seller' | 'buyer';
+  /** Service pricing. Ignored for non-service listings. */
+  pricingMode: 'fixed' | 'deposit' | 'hourly';
+  depositKind: 'percent' | 'amount';
+  depositPercent: string;
+  depositAmount: string;
+  minHours: string;
+  visibility: 'public' | 'unlisted';
+  slug: string;
 }
 
 interface LessonDraft {
@@ -58,14 +86,27 @@ interface LessonDraft {
 const emptyForm: FormState = {
   title: '',
   tagline: '',
-  productType: 'course',
+  productType: '',
   description: '',
   tags: '',
+  whatIncluded: '',
+  license: '',
+  refundPolicy: '',
   fileUrl: '',
   fileName: '',
+  fileSize: 0,
+  fileType: '',
   previewImage: '',
   price: '',
   currency: PAYMENT_CURRENCY,
+  feePayer: 'seller',
+  pricingMode: 'fixed',
+  depositKind: 'percent',
+  depositPercent: '50',
+  depositAmount: '',
+  minHours: '1',
+  visibility: 'public',
+  slug: '',
 };
 
 const newLesson = (section = 'Introduction'): LessonDraft => ({
@@ -76,6 +117,11 @@ const newLesson = (section = 'Introduction'): LessonDraft => ({
   duration_minutes: '',
   is_preview: false,
 });
+
+const newProductId = () => {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  return `p_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+};
 
 const fileNameFromPath = (url: string) => {
   const marker = url.match(/^supabase:\/\/([^/]+)\/(.+)$/);
@@ -90,6 +136,56 @@ const fileNameFromPath = (url: string) => {
         : '';
   return path.split('/').pop()?.replace(/^\d+_/, '') ?? '';
 };
+
+const formatBytes = (bytes: number) => {
+  if (!bytes) return '';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+};
+
+interface StoredDraft {
+  form?: Partial<FormState>;
+  lessons?: LessonDraft[];
+  step?: number;
+  savedAt?: number;
+}
+
+/** Reads a local draft. A broken draft is never worth blocking the editor for. */
+function readDraft(key: string): StoredDraft | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredDraft;
+    return parsed?.form ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Everything a creator can edit, in a stable order. Used to tell a real unsaved edit apart from the
+ * copy autosave leaves behind, so opening a saved listing never shows a bogus "restored" toast.
+ */
+function contentSignature(form: FormState, lessons: LessonDraft[]): string {
+  const normalise = (value: unknown) => String(value ?? '').trim();
+  const fields = Object.keys(form)
+    .sort()
+    .map(key => {
+      const value = form[key as keyof FormState];
+      if (key === 'price' || key === 'fileSize') return `${key}=${Number(value || 0)}`;
+      // Tags and included items are typed as free text but stored as lists.
+      if (key === 'tags') return `${key}=${form.tags.split(',').map(t => t.trim()).filter(Boolean).join(',')}`;
+      if (key === 'whatIncluded') return `${key}=${form.whatIncluded.split('\n').map(t => t.trim()).filter(Boolean).join('\n')}`;
+      return `${key}=${normalise(value)}`;
+    });
+  const curriculum = lessons.map(l =>
+    [l.section_title, l.title, l.content]
+      .map(normalise)
+      .concat(String(Number(l.duration_minutes || 0)), l.is_preview ? '1' : '0')
+      .join('\u0001'),
+  );
+  return JSON.stringify({ fields, curriculum });
+}
 
 function uploadToStorage(file: File, folder: string, uid: string, onProgress: (pct: number) => void): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -106,30 +202,89 @@ function uploadToStorage(file: File, folder: string, uid: string, onProgress: (p
 
 export default function ProductEditor() {
   const { id: pathId } = useParams();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const routeId = pathId ?? searchParams.get('edit') ?? undefined;
   const navigate = useNavigate();
+  const requestedStep = (() => {
+    const raw = searchParams.get('step');
+    if (raw === null) return null;
+    const parsed = Number(raw);
+    return Number.isInteger(parsed) && parsed >= 0 && parsed < STEPS.length ? parsed : null;
+  })();
+  const requestedStepRef = useRef(requestedStep);
   const [uid, setUid] = useState<string | null>(auth.currentUser?.uid ?? null);
   const [authReady, setAuthReady] = useState(!!auth.currentUser);
+  const queryClient = useQueryClient();
+
+  const draftParam = searchParams.get('draft');
+  // Every new listing gets its own draft slot. The id lives in the URL so a refresh keeps the
+  // same slot, and starting a second product can never restore the first one's work.
+  const [newDraftId] = useState(() => {
+    if (routeId) return '';
+    if (draftParam) return draftParam;
+    // A new listing always starts in a fresh slot. The old shared "new" slot is deliberately
+    // ignored here: it made every new listing restore the same abandoned draft.
+    return `new-${newProductId()}`;
+  });
+  const [typeChosen, setTypeChosen] = useState(!!routeId);
 
   const [step, setStep] = useState(0);
   const [form, setForm] = useState<FormState>(emptyForm);
   const [lessons, setLessons] = useState<LessonDraft[]>([]);
   const [originalLessonIds, setOriginalLessonIds] = useState<string[]>([]);
-  const [productId, setProductId] = useState<string | null>(routeId ?? null);
-  const [status, setStatus] = useState<'draft' | 'published' | null>(null);
+  const [productId, setProductId] = useState<string | null>(null);
+  const [status, setStatus] = useState<EditorStatus | null>(null);
   const [loading, setLoading] = useState(!!routeId);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [saving, setSaving] = useState<null | 'draft' | 'publish'>(null);
+  const [saving, setSaving] = useState<null | 'draft' | 'publish' | 'keep'>(null);
+  const [confirmDeleteDraft, setConfirmDeleteDraft] = useState(false);
+  const [deletingDraft, setDeletingDraft] = useState(false);
   const [stepError, setStepError] = useState<string | null>(null);
   const [uploading, setUploading] = useState<null | 'file' | 'cover'>(null);
   const [uploadPct, setUploadPct] = useState(0);
   const [aiBusy, setAiBusy] = useState(false);
+  const [autosaved, setAutosaved] = useState(false);
+  const [restoredDraft, setRestoredDraft] = useState(false);
+
+  // Checklist links open the exact step that needs attention. The URL wins over a restored draft
+  // step, so "Finish" always lands on the field the creator was asked to fix.
+  useEffect(() => {
+    requestedStepRef.current = requestedStep;
+    if (!loading && requestedStep !== null) setStep(requestedStep);
+  }, [requestedStep, loading]);
 
   const fileInput = useRef<HTMLInputElement>(null);
   const coverInput = useRef<HTMLInputElement>(null);
+  const skipReload = useRef<string | null>(null);
+  const restored = useRef(false);
+  const lastSaved = useRef<string>('');
   const isEdit = !!routeId;
   const isPublished = status === 'published';
+  const isService = form.productType === 'service';
+  const draftKey = `${DRAFT_PREFIX}${routeId ?? newDraftId}`;
+  const hasUnsavedNewContent =
+    !isEdit &&
+    (!!form.title.trim() ||
+      !!form.description.trim() ||
+      !!form.productType ||
+      lessons.some(l => l.title.trim() || l.content.trim()));
+  // Courses and video are sold as a curriculum. Any other type only shows the curriculum step
+  // when the creator has actually added lessons, so a template never sees an empty lesson editor.
+  const isCurriculumType = form.productType === 'course' || form.productType === 'video';
+  const showCurriculum = isCurriculumType || lessons.some(l => l.title.trim() || l.content.trim());
+  const visibleSteps = useMemo(
+    () => [
+      { index: 0, label: STEPS[0] },
+      { index: 1, label: STEPS[1] },
+      ...(showCurriculum ? [{ index: 2, label: STEPS[2] }] : []),
+      { index: 3, label: STEPS[3] },
+    ],
+    [showCurriculum],
+  );
+  const firstStepIndex = visibleSteps[0]!.index;
+  const lastStepIndex = visibleSteps[visibleSteps.length - 1]!.index;
+  const nextStepIndex = (from: number) => visibleSteps.find(s => s.index > from)?.index ?? from;
+  const prevStepIndex = (from: number) => [...visibleSteps].reverse().find(s => s.index < from)?.index ?? from;
 
   useEffect(() => {
     return onAuthStateChanged(auth, user => {
@@ -138,6 +293,21 @@ export default function ProductEditor() {
     });
   }, []);
 
+  // Put a new listing's draft id in the URL so a refresh resumes the same slot instead of
+  // starting over. The step param, when present, is preserved.
+  useEffect(() => {
+    if (routeId || draftParam) return;
+    const params = new URLSearchParams(searchParams);
+    params.set('draft', newDraftId);
+    navigate(`/studio/products/new?${params.toString()}`, { replace: true });
+  }, [routeId, draftParam, newDraftId, navigate, searchParams]);
+
+  // Changing away from a course/video type hides the curriculum step. Never leave the form on a
+  // step that is no longer part of the flow.
+  useEffect(() => {
+    if (!showCurriculum && step === 2) setStep(3);
+  }, [showCurriculum, step]);
+
   useEffect(() => {
     if (!routeId || !authReady) return;
     if (!uid) {
@@ -145,45 +315,98 @@ export default function ProductEditor() {
       setLoading(false);
       return;
     }
+    if (skipReload.current === routeId) {
+      skipReload.current = null;
+      return;
+    }
     let cancelled = false;
     (async () => {
       try {
-        const snap = await getDoc(doc(db, 'products', routeId));
+        const data = await loadProductForEdit(routeId);
         if (cancelled) return;
-        if (!snap.exists() || snap.data().creatorUid !== uid) {
+        if (!data || data.creator_uid !== uid) {
           setLoadError("You can't edit this product, or it doesn't exist.");
           return;
         }
-        const data = snap.data();
-        // Keep the listing's own currency. Switching currency or reinterpreting the number would
-        // change the price the creator agreed to, so existing values are never converted.
-        const rawCurrency: CheckoutCurrency = data.currency === 'NGN' ? 'NGN' : 'USD';
-        setStatus(data.status === 'draft' ? 'draft' : 'published');
-        setForm({
+        setProductId(data.id);
+        setStatus(
+          data.status === 'published' || data.status === 'paused' || data.status === 'archived'
+            ? data.status
+            : 'draft',
+        );
+
+        const rows = await loadLessons(data.id);
+        const file = await loadProductFile(data.id);
+        if (cancelled) return;
+
+        const serverForm: FormState = {
           title: data.title ?? '',
           tagline: data.tagline ?? '',
-          productType: data.productType ?? 'other',
+          // Legacy listings can carry a type the editor no longer offers; keep the form valid.
+          productType: TYPES.some(t => t.id === data.product_type) ? (data.product_type as string) : 'other',
           description: data.description ?? '',
           tags: Array.isArray(data.tags) ? data.tags.join(', ') : '',
-          fileUrl: data.fileUrl ?? '',
-          fileName: data.fileUrl ? fileNameFromPath(data.fileUrl) : '',
-          previewImage: data.previewImage ?? '',
-          price: Number(data.price) > 0 ? String(data.price) : '',
-          currency: rawCurrency,
-        });
-        const rows = await loadLessons(routeId);
-        if (cancelled) return;
-        setLessons(
-          rows.map(r => ({
-            key: r.id,
-            id: r.id,
-            section_title: r.section_title,
-            title: r.title,
-            content: r.content ?? '',
-            duration_minutes: r.duration_seconds ? String(Math.round(r.duration_seconds / 60)) : '',
-            is_preview: r.is_preview,
-          })),
-        );
+          whatIncluded: Array.isArray(data.what_included) ? data.what_included.join('\n') : '',
+          license: data.license ?? '',
+          refundPolicy: data.refund_policy ?? '',
+          fileUrl: file?.storage_path ?? '',
+          fileName: file?.file_name ?? '',
+          fileSize: file?.size_bytes ?? 0,
+          fileType: file?.mime_type ?? '',
+          previewImage: data.cover_url ?? '',
+          price: data.price_cents > 0 ? String(data.price_cents / 100) : '',
+          currency: data.currency === 'USD' ? 'USD' : 'NGN',
+          feePayer: data.fee_payer === 'buyer' ? 'buyer' : 'seller',
+          pricingMode:
+            data.product_type === 'service' && (data.pricing_mode === 'deposit' || data.pricing_mode === 'hourly')
+              ? data.pricing_mode
+              : 'fixed',
+          depositKind: data.deposit_amount_cents && data.deposit_amount_cents > 0 ? 'amount' : 'percent',
+          depositPercent: data.deposit_percent ? String(data.deposit_percent) : '50',
+          depositAmount:
+            data.deposit_amount_cents && data.deposit_amount_cents > 0
+              ? String(data.deposit_amount_cents / 100)
+              : '',
+          minHours: data.min_hours ? String(data.min_hours) : '1',
+          visibility: data.visibility === 'unlisted' ? 'unlisted' : 'public',
+          slug: data.slug ?? '',
+        };
+        const serverLessons: LessonDraft[] = rows.map(r => ({
+          key: r.id,
+          id: r.id,
+          section_title: r.section_title,
+          title: r.title,
+          content: r.content ?? '',
+          duration_minutes: r.duration_seconds ? String(Math.round(r.duration_seconds / 60)) : '',
+          is_preview: r.is_preview,
+        }));
+
+        // Autosave covers edits too. Hand the local copy back only when it differs from the saved
+        // listing and is not clearly older than it, so reopening a saved listing stays quiet.
+        const stored = readDraft(draftKey);
+        const storedForm: FormState | null = stored?.form ? { ...serverForm, ...stored.form } : null;
+        const storedLessons = stored?.lessons ?? serverLessons;
+        const savedAt = Date.parse(data.updated_at ?? '') || 0;
+        // A minute of slack absorbs clock skew between this device and the database.
+        const notStale = (stored?.savedAt ?? Date.now()) > savedAt - 60_000;
+        const restore = !!storedForm
+          && notStale
+          && contentSignature(storedForm, storedLessons) !== contentSignature(serverForm, serverLessons);
+
+        if (storedForm && restore) {
+          setForm(storedForm);
+          setLessons(storedLessons);
+          setRestoredDraft(true);
+          if (requestedStepRef.current === null && typeof stored?.step === 'number' && stored.step >= 0 && stored.step < STEPS.length) {
+            setStep(stored.step);
+          }
+          toast('Restored unsaved changes', { icon: '↩️' });
+        } else {
+          localStorage.removeItem(draftKey);
+          lastSaved.current = contentSignature(serverForm, serverLessons);
+          setForm(serverForm);
+          setLessons(serverLessons);
+        }
         setOriginalLessonIds(rows.map(r => r.id));
       } catch {
         if (!cancelled) setLoadError('We could not load this product.');
@@ -196,6 +419,41 @@ export default function ProductEditor() {
     };
   }, [routeId, uid, authReady]);
 
+  // A new listing keeps a local draft so a refresh or a lost connection never costs the work.
+  useEffect(() => {
+    if (routeId || !authReady || restored.current) return;
+    restored.current = true;
+    const parsed = readDraft(draftKey);
+    if (!parsed?.form) return;
+    setForm(prev => ({ ...prev, ...parsed.form }));
+    if (parsed.form.productType) setTypeChosen(true);
+    if (Array.isArray(parsed.lessons)) setLessons(parsed.lessons);
+    if (requestedStepRef.current === null && typeof parsed.step === 'number' && parsed.step >= 0 && parsed.step < STEPS.length) setStep(parsed.step);
+    setRestoredDraft(true);
+    toast('Draft restored', { icon: '↩️' });
+  }, [routeId, authReady, draftKey]);
+
+  useEffect(() => {
+    if (loading || loadError) return;
+    if (routeId && !productId) return;
+    const signature = contentSignature(form, lessons);
+    const timer = setTimeout(() => {
+      try {
+        // Nothing has changed since the last successful save, so there is no draft to keep.
+        const untouchedNew = !routeId && signature === contentSignature(emptyForm, []);
+        if (signature === lastSaved.current || untouchedNew) {
+          localStorage.removeItem(draftKey);
+          return;
+        }
+        localStorage.setItem(draftKey, JSON.stringify({ form, lessons, step, savedAt: Date.now() }));
+        setAutosaved(true);
+      } catch {
+        // Storage can be full or blocked; the editor still works without it.
+      }
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [form, lessons, step, loading, loadError, draftKey, routeId, productId]);
+
   const set = (patch: Partial<FormState>) => {
     setStepError(null);
     setForm(prev => ({ ...prev, ...patch }));
@@ -203,7 +461,85 @@ export default function ProductEditor() {
 
   const priceMinor = Math.round(Number(form.price || 0) * 100);
   const isFree = !(priceMinor > 0);
-  const feeMinor = Math.round((priceMinor * PLATFORM_FEE_PERCENT) / 100);
+  const servicePricingMode = isService ? form.pricingMode : 'fixed';
+  const depositPercentValue = Math.min(100, Math.max(1, Math.round(Number(form.depositPercent || 0) || 50)));
+  const depositAmountMinor = Math.max(0, Math.round(Number(form.depositAmount || 0) * 100));
+  const minHoursValue = Math.max(1, Math.round(Number(form.minHours || 0) || 1));
+  // What is collected now. Deposit and hourly services charge less than the full scope here; the
+  // fee follows the amount actually collected, matching the server.
+  const dueListMinor =
+    servicePricingMode === 'deposit'
+      ? depositAmountMinor > 0
+        ? Math.min(depositAmountMinor, priceMinor)
+        : Math.floor((priceMinor * depositPercentValue + 50) / 100)
+      : servicePricingMode === 'hourly'
+        ? priceMinor * minHoursValue
+        : priceMinor;
+  const feeMinor = computePlatformFeeCents(dueListMinor);
+  const buyerPaysFee = form.feePayer === 'buyer';
+  const buyerTotalMinor = isFree ? 0 : buyerPaysFee ? dueListMinor + feeMinor : dueListMinor;
+  const sellerNetMinor = isFree ? 0 : buyerPaysFee ? dueListMinor : dueListMinor - feeMinor;
+  const currencySymbol = form.currency === 'NGN' ? '₦' : '$';
+  const priceFieldLabel = !isService
+    ? `Price (${currencySymbol})`
+    : servicePricingMode === 'hourly'
+      ? `Hourly rate (${currencySymbol}/hr)`
+      : servicePricingMode === 'deposit'
+        ? `Total scope (${currencySymbol})`
+        : `Total (${currencySymbol})`;
+  const whatIncluded = form.whatIncluded
+    .split('\n')
+    .map(item => item.trim())
+    .filter(Boolean)
+    .slice(0, 12);
+
+  const editorChecklist: PublishCheckItem[] = [
+    {
+      key: 'title',
+      label: 'Give the listing a clear title',
+      hint: 'Buyers see this first in search and on cards.',
+      done: !!form.title.trim(),
+      step: 0,
+    },
+    {
+      key: 'description',
+      label: 'Describe what buyers get',
+      hint: 'A short, specific description converts better than a vague one.',
+      done: !!form.description.trim(),
+      step: 0,
+    },
+    {
+      key: 'cover',
+      label: 'Add a cover image',
+      hint: 'Use a 4:3 image with the title readable at card size.',
+      done: !!form.previewImage.trim(),
+      step: 1,
+    },
+    {
+      key: 'included',
+      label: "List what's included",
+      hint: 'Break the offer into 3–6 concrete items.',
+      done: whatIncluded.length > 0,
+      step: 0,
+      required: false,
+    },
+    {
+      key: 'price',
+      label: 'Price in naira',
+      hint: 'Free is fine. Paid listings are charged in naira through Paystack.',
+      done: isFree || form.currency === 'NGN',
+      step: 3,
+      required: false,
+    },
+    {
+      key: 'refund',
+      label: 'Explain your refund policy',
+      hint: 'This appears on your shop page and reduces support questions.',
+      done: !!form.refundPolicy.trim(),
+      step: 3,
+      required: false,
+    },
+  ];
 
   const validateStep = (s: number): string | null => {
     if (s === 0) {
@@ -222,14 +558,83 @@ export default function ProductEditor() {
     setStep(next);
   };
 
+  // Always return to the listings page. Using history here could bounce between the editor and
+  // the product page after publishing, so the creator could never get back to the studio.
+  const goBack = () => {
+    navigate('/studio/products');
+  };
+
+  /** Throw away the local autosave copy so the editor starts clean. */
+  const discardDraft = () => {
+    try {
+      localStorage.removeItem(draftKey);
+      // Older builds used one shared slot for every new listing; clear it too.
+      localStorage.removeItem(`${DRAFT_PREFIX}new`);
+    } catch {
+      // Storage can be blocked; clearing state below still works for this session.
+    }
+    setRestoredDraft(false);
+    if (routeId) {
+      // Reload the saved listing so the server copy replaces the restored local changes.
+      window.location.reload();
+      return;
+    }
+    setForm(emptyForm);
+    setLessons([]);
+    setOriginalLessonIds([]);
+    setProductId(null);
+    setStatus(null);
+    setTypeChosen(false);
+    setStep(0);
+    setStepError(null);
+    setAutosaved(false);
+    lastSaved.current = '';
+    if (searchParams.has('draft')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('draft');
+      setSearchParams(next, { replace: true });
+    }
+    toast.success('Draft discarded');
+  };
+
+  /** Deletes a saved draft listing entirely. Published listings must be deleted from Studio. */
+  const deleteDraft = async () => {
+    if (!routeId) return;
+    setDeletingDraft(true);
+    try {
+      await deleteStudioProduct(routeId);
+      try {
+        localStorage.removeItem(draftKey);
+      } catch {
+        // Storage can be blocked; the listing is deleted either way.
+      }
+      void queryClient.invalidateQueries({ queryKey: ['studio-products'] });
+      toast.success('Draft deleted');
+      navigate('/studio/products', { replace: true });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Could not delete this draft');
+      setConfirmDeleteDraft(false);
+    } finally {
+      setDeletingDraft(false);
+    }
+  };
+
   const pickFile = async (file: File | undefined, kind: 'file' | 'cover') => {
     if (!file || !uid) return;
     setUploading(kind);
     setUploadPct(0);
     try {
       const url = await uploadToStorage(file, kind === 'file' ? 'private_products' : 'previews', uid, setUploadPct);
-      if (kind === 'file') set({ fileUrl: url, fileName: file.name });
-      else set({ previewImage: url });
+      if (kind === 'file') {
+        set({
+          fileUrl: url,
+          fileName: file.name,
+          fileSize: file.size,
+          fileType: file.type || 'application/octet-stream',
+        });
+      } else {
+        set({ previewImage: url });
+      }
       toast.success(kind === 'file' ? 'File uploaded' : 'Cover uploaded');
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Upload failed');
@@ -264,17 +669,38 @@ export default function ProductEditor() {
       return next;
     });
 
-  const save = async (mode: 'draft' | 'publish') => {
-    if (!uid || !auth.currentUser) return;
+  const save = async (mode: 'draft' | 'publish' | 'keep', options: { silent?: boolean } = {}) => {
+    if (!uid || !auth.currentUser) return null;
     const titleErr = validateStep(0);
     if (titleErr) {
       setStep(0);
-      return setStepError(titleErr);
+      setStepError(titleErr);
+      if (!options.silent) toast.error(titleErr);
+      return null;
     }
     if (mode === 'publish') {
-      if (!form.fileUrl && lessons.filter(l => l.title.trim()).length === 0) {
+      // The checklist is the source of truth: a listing cannot go live with a required item missing.
+      const missing = editorChecklist.filter(item => item.required !== false && !item.done);
+      if (missing.length > 0) {
+        setStep(missing[0]!.step ?? 0);
+        setStepError(`Finish these before publishing: ${missing.map(item => item.label.toLowerCase()).join(', ')}.`);
+        if (!options.silent) toast.error('Some required details are still missing.');
+        return null;
+      }
+      if (form.currency !== 'NGN') {
+        setStep(3);
+        setStepError('Switch this listing to naira before publishing. USD checkout is paused.');
+        return null;
+      }
+      if (!isService && !form.fileUrl && lessons.filter(l => l.title.trim()).length === 0) {
         setStep(1);
-        return setStepError('Upload a file or add at least one lesson before publishing.');
+        setStepError('Upload a file or add at least one lesson before publishing.');
+        return null;
+      }
+      if (isService && !isFree && form.pricingMode === 'deposit' && form.depositKind === 'amount' && !(depositAmountMinor > 0)) {
+        setStep(3);
+        setStepError('Enter a deposit amount, or collect a percentage of the scope total.');
+        return null;
       }
     }
 
@@ -283,59 +709,55 @@ export default function ProductEditor() {
         toMinorUnits(form.price, form.currency);
       } catch (e) {
         setStep(3);
-        return setStepError(e instanceof Error ? e.message : 'Enter a valid price.');
+        setStepError(e instanceof Error ? e.message : 'Enter a valid price.');
+        return null;
       }
     }
 
     setSaving(mode);
+    setStepError(null);
     try {
+      const id = productId ?? newProductId();
+      const slug = form.slug || makeProductSlug(form.title, id);
       const tags = form.tags.split(',').map(t => t.trim()).filter(Boolean).slice(0, 12);
-      const nextStatus = mode === 'publish' ? 'published' : 'draft';
-      const payload = {
+      const nextStatus =
+        mode === 'publish' ? 'published' : mode === 'keep' ? (status ?? 'draft') : 'draft';
+
+      const saved = await saveProductRecord({
+        id,
+        slug,
         title: form.title.trim(),
         tagline: form.tagline.trim(),
-        productType: form.productType,
         description: form.description.trim(),
+        productType: form.productType,
         tags,
         price: isFree ? 0 : Number(form.price),
         currency: form.currency,
-        previewImage: form.previewImage,
-        fileUrl: form.fileUrl,
+        feePayer: form.feePayer,
+        pricingMode: isService ? form.pricingMode : 'fixed',
+        depositPercent:
+          isService && form.pricingMode === 'deposit' && form.depositKind === 'percent'
+            ? depositPercentValue
+            : null,
+        depositAmountCents:
+          isService && form.pricingMode === 'deposit' && form.depositKind === 'amount'
+            ? depositAmountMinor
+            : null,
+        minHours: isService && form.pricingMode === 'hourly' ? minHoursValue : null,
+        coverUrl: form.previewImage,
         status: nextStatus,
-        updatedAt: new Date().toISOString(),
-      };
-
-      let id = productId;
-      if (isEdit && id) {
-        await updateDoc(doc(db, 'products', id), payload);
-      } else {
-        const created = await addDoc(collection(db, 'products'), {
-          ...payload,
-          creatorUid: uid,
-          creatorName: auth.currentUser.displayName || 'Anonymous',
-          creatorPhoto: auth.currentUser.photoURL || '',
-          createdAt: new Date().toISOString(),
-          salesCount: 0,
-          impressions: 0,
-          likes: 0,
-          avgRating: 0,
-          reviewCount: 0,
-        });
-        id = created.id;
-        setProductId(id);
-      }
-
-      await syncProductToStore(id!, {
-        title: payload.title,
-        description: payload.description,
-        productType: payload.productType,
-        tags,
-        price: payload.price,
-        currency: form.currency,
-        previewImage: payload.previewImage,
-        fileUrl: payload.fileUrl,
-        status: nextStatus,
+        visibility: form.visibility,
+        whatIncluded,
+        license: form.license,
+        refundPolicy: form.refundPolicy,
       });
+
+      await syncProductFile(
+        id,
+        form.fileUrl
+          ? { fileUrl: form.fileUrl, fileName: form.fileName, mimeType: form.fileType, sizeBytes: form.fileSize }
+          : null,
+      );
 
       const keptIds = new Set(lessons.map(l => l.id).filter(Boolean) as string[]);
       const removed = originalLessonIds.filter(lid => !keptIds.has(lid));
@@ -350,16 +772,63 @@ export default function ProductEditor() {
           is_preview: l.is_preview,
           position,
         }));
-      await syncLessons(id!, payloadLessons, removed);
+      await syncLessons(id, payloadLessons, removed);
+      // Reload so newly inserted lessons pick up their database ids. Without this, the next save
+      // would treat them as new and insert duplicates.
+      const persistedLessons = await loadLessons(id);
+      const normalisedLessons: LessonDraft[] = persistedLessons.map(r => ({
+        key: r.id,
+        id: r.id,
+        section_title: r.section_title,
+        title: r.title,
+        content: r.content ?? '',
+        duration_minutes: r.duration_seconds ? String(Math.round(r.duration_seconds / 60)) : '',
+        is_preview: r.is_preview,
+      }));
+      setLessons(normalisedLessons);
+      setOriginalLessonIds(persistedLessons.map(r => r.id));
 
+      setProductId(id);
       setStatus(nextStatus);
-      toast.success(mode === 'publish' ? 'Published to the market' : 'Draft saved');
-      navigate(`/products/${id}`);
+      // The Studio list is cached for a few minutes. Without this, a freshly published listing
+      // can still show its old draft card until a reload.
+      void queryClient.invalidateQueries({ queryKey: ['studio-products'] });
+      // Remember exactly what the server now holds, so autosave stops writing a redundant draft.
+      const savedForm: FormState = { ...form, slug: saved.slug };
+      setForm(savedForm);
+      lastSaved.current = contentSignature(savedForm, normalisedLessons);
+      localStorage.removeItem(draftKey);
+      setAutosaved(false);
+      setRestoredDraft(false);
+      if (!options.silent) {
+        toast.success(mode === 'publish' ? 'Published to the market' : 'Draft saved');
+      }
+
+      if (mode === 'publish') {
+        navigate(`/products/${saved.slug}`);
+        return saved.slug;
+      }
+      if (!routeId) {
+        // Keep the creator on the form, but make the URL refreshable.
+        skipReload.current = id;
+        navigate(`/studio/products/${id}/edit`, { replace: true });
+      }
+      return saved.slug;
     } catch (e) {
-      setStepError(e instanceof Error ? e.message : 'Could not save. Please try again.');
+      const message = e instanceof Error ? e.message : 'Could not save. Please try again.';
+      setStepError(message);
+      if (!options.silent) toast.error(message);
+      return null;
     } finally {
       setSaving(null);
     }
+  };
+
+  const preview = async () => {
+    // Keep an existing status (draft, paused or archived) instead of accidentally publishing or
+    // reverting it just because the creator opened a preview.
+    const slug = await save(status ? 'keep' : 'draft', { silent: true });
+    if (slug) navigate(`/products/${slug}?preview=1`);
   };
 
   const summaryLessons = useMemo(() => lessons.filter(l => l.title.trim()).length, [lessons]);
@@ -380,8 +849,44 @@ export default function ProductEditor() {
           icon={<AlertTriangle size={20} />}
           title="Can't open this product"
           description={loadError}
-          action={<Link to="/dashboard" className="text-sm font-semibold text-primary hover:underline">Back to dashboard</Link>}
+          action={<Link to="/studio/products" className="text-sm font-semibold text-primary hover:underline">Back to your listings</Link>}
         />
+      </div>
+    );
+  }
+
+  if (!typeChosen) {
+    return (
+      <div className="h-full w-full overflow-y-auto custom-scrollbar text-foreground">
+        <div className="mx-auto max-w-[880px] space-y-8 px-6 pb-20 pt-8">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={goBack}
+                className="inline-flex items-center gap-2 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ArrowLeft size={16} /> Back
+              </button>
+              <h1 className="font-display text-3xl font-extrabold tracking-tight">New listing</h1>
+              <p className="text-sm text-muted-foreground">Sell a product or service, or start a Send Love gift page.</p>
+            </div>
+            {form.productType && (
+              <Button variant="ghost" size="sm" onClick={() => setTypeChosen(true)}>
+                Cancel
+              </Button>
+            )}
+          </div>
+          <TypePicker
+            value={form.productType}
+            onSelect={productType => {
+              set({ productType });
+              setTypeChosen(true);
+              setStep(0);
+            }}
+            onSendLove={() => navigate('/love/new?from=listing')}
+          />
+        </div>
       </div>
     );
   }
@@ -389,26 +894,103 @@ export default function ProductEditor() {
   return (
     <div className="h-full w-full overflow-y-auto custom-scrollbar text-foreground">
       <div className="mx-auto max-w-[880px] space-y-8 px-6 pb-20 pt-8">
-        <div className="space-y-1">
-          <Link to="/dashboard" className="inline-flex items-center gap-2 text-sm font-semibold text-muted-foreground hover:text-foreground">
-            <ArrowLeft size={16} /> Dashboard
-          </Link>
-          <h1 className="font-display text-3xl font-extrabold tracking-tight">{isEdit ? 'Edit product' : 'Create a product'}</h1>
-          {isEdit && status && (
-            <Badge variant={isPublished ? 'success' : 'neutral'} className="mt-2">
-              {isPublished ? 'Published' : 'Draft'}
-            </Badge>
-          )}
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <button
+              type="button"
+              onClick={goBack}
+              className="inline-flex items-center gap-2 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <ArrowLeft size={16} /> Back
+            </button>
+            <h1 className="font-display text-3xl font-extrabold tracking-tight">{isEdit ? 'Edit listing' : 'New listing'}</h1>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {isEdit && status && (
+                <Badge
+                  variant={
+                    status === 'published'
+                      ? 'success'
+                      : status === 'draft'
+                        ? 'neutral'
+                        : 'info'
+                  }
+                >
+                  {status === 'published'
+                    ? 'Published'
+                    : status === 'draft'
+                      ? 'Draft'
+                      : status === 'paused'
+                        ? 'Paused'
+                        : 'Archived'}
+                </Badge>
+              )}
+              <span className="text-xs text-muted-foreground">
+                {autosaved ? 'Draft autosaved' : 'Autosave is on'}
+              </span>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {!isEdit && !restoredDraft && hasUnsavedNewContent && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={discardDraft}
+                leftIcon={<Trash2 size={14} />}
+              >
+                Discard draft
+              </Button>
+            )}
+            {isEdit && status === 'draft' && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirmDeleteDraft(true)}
+                leftIcon={<Trash2 size={14} />}
+              >
+                Delete draft
+              </Button>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={preview}
+              loading={saving === 'keep' || saving === 'draft'}
+              leftIcon={<Eye size={15} />}
+            >
+              Preview
+            </Button>
+          </div>
         </div>
 
-        <Stepper current={step} onSelect={goTo} />
+        {restoredDraft && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
+            <p className="text-muted-foreground">
+              {routeId
+                ? 'We restored unsaved changes from this device.'
+                : 'We restored a saved draft for this new listing.'}
+            </p>
+            <Button variant="ghost" size="sm" onClick={discardDraft} leftIcon={<Trash2 size={14} />}>
+              Discard draft
+            </Button>
+          </div>
+        )}
+
+        <Stepper current={step} steps={visibleSteps} onSelect={goTo} />
+
+        {step === lastStepIndex && (
+          <PublishChecklist
+            items={editorChecklist}
+            title="Publish checklist"
+            description="A listing goes live only when the required items are done."
+          />
+        )}
 
         {form.currency === 'NGN' && !isFree && (
           <div className="flex items-start gap-3 rounded-card border border-border bg-surface p-4 text-sm">
             <Wallet size={18} className="mt-0.5 shrink-0 text-primary" />
             <p>
-              This product is priced in Nigerian naira. Both NGN and USD checkout are processed by
-              Paystack for now. Amounts are never converted between currencies.
+              This listing is priced in naira (₦). Buyers pay through Paystack and prices are never
+              converted between currencies.
             </p>
           </div>
         )}
@@ -423,33 +1005,21 @@ export default function ProductEditor() {
                 <Input id="p-tagline" value={form.tagline} onChange={e => set({ tagline: e.target.value })} maxLength={140} placeholder="One line that sells it" />
               </Field>
 
-              <div className="space-y-2">
-                <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-muted-foreground">Type</p>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                  {TYPES.map(t => {
-                    const active = form.productType === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => set({ productType: t.id })}
-                        className={cn(
-                          'rounded-control border px-3 py-3 text-sm font-semibold transition-colors',
-                          active ? 'border-primary bg-primary/10 text-foreground' : 'border-border text-muted-foreground hover:border-border-strong hover:text-foreground',
-                        )}
-                      >
-                        {t.label}
-                      </button>
-                    );
-                  })}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-control border border-border bg-surface px-4 py-3">
+                <div>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-muted-foreground">Type</p>
+                  <p className="mt-0.5 text-sm font-semibold">
+                    {TYPES.find(t => t.id === form.productType)?.label ?? 'Not chosen'}
+                  </p>
                 </div>
+                <Button variant="outline" size="sm" onClick={() => setTypeChosen(false)}>
+                  Change
+                </Button>
               </div>
 
               <Field
                 label="Description"
                 htmlFor="p-desc"
-                optional
                 hint="Plain text. Say what buyers get and who it's for."
               >
                 <div className="space-y-2">
@@ -465,30 +1035,73 @@ export default function ProductEditor() {
               <Field label="Tags" optional htmlFor="p-tags" hint="Comma separated, up to 12.">
                 <Input id="p-tags" value={form.tags} onChange={e => set({ tags: e.target.value })} placeholder="design, notion, beginner" />
               </Field>
+
+              <Field
+                label="What's included"
+                optional
+                htmlFor="p-included"
+                hint="One item per line. Buyers see this as a checklist on the product page."
+              >
+                <Textarea
+                  id="p-included"
+                  rows={4}
+                  value={form.whatIncluded}
+                  onChange={e => set({ whatIncluded: e.target.value })}
+                  placeholder={'12 lessons, 2 hours of video\nNotion template\nLifetime updates'}
+                />
+              </Field>
             </div>
           )}
 
           {step === 1 && (
             <div className="space-y-8">
-              <div className="space-y-3">
-                <p className="text-sm font-semibold">Main file</p>
-                <p className="text-sm text-muted-foreground">
-                  The file buyers download. It stays private and is only shared with people who buy it.
-                </p>
-                <input ref={fileInput} type="file" hidden onChange={e => pickFile(e.target.files?.[0], 'file')} />
-                <DropZone
-                  busy={uploading === 'file'}
-                  progress={uploadPct}
-                  onClick={() => fileInput.current?.click()}
-                  icon={<FileText size={22} />}
-                  label={form.fileUrl ? form.fileName || 'File uploaded' : 'Upload the file'}
-                  hint={form.fileUrl ? 'Click to replace it' : 'PDF, ZIP, video, or any file'}
-                  done={!!form.fileUrl}
-                />
-              </div>
+              {!isService && (
+                <div className="space-y-3">
+                  <p className="text-sm font-semibold">Main file</p>
+                  <p className="text-sm text-muted-foreground">
+                    The file buyers download. It stays private and is only shared with people who buy it.
+                  </p>
+                  <input ref={fileInput} type="file" hidden onChange={e => pickFile(e.target.files?.[0], 'file')} />
+                  <DropZone
+                    busy={uploading === 'file'}
+                    progress={uploadPct}
+                    onClick={() => fileInput.current?.click()}
+                    icon={<FileText size={22} />}
+                    label={form.fileUrl ? form.fileName || 'File uploaded' : 'Upload the file'}
+                    hint={
+                      form.fileUrl
+                        ? [formatBytes(form.fileSize), 'Click to replace it'].filter(Boolean).join(' · ')
+                        : 'PDF, ZIP, video, or any file'
+                    }
+                    done={!!form.fileUrl}
+                  />
+                </div>
+              )}
+
+              {isService && (
+                <div className="rounded-card border border-border bg-surface p-5 text-sm text-muted-foreground">
+                  <p className="font-semibold text-foreground">Service delivery</p>
+                  <p className="mt-1">
+                    Buyers pay up front and you agree the scope together after checkout. A file is optional —
+                    add a brief, proposal template or scope document if it helps.
+                  </p>
+                  <input ref={fileInput} type="file" hidden onChange={e => pickFile(e.target.files?.[0], 'file')} />
+                  <div className="mt-4">
+                    <DropZone
+                      busy={uploading === 'file'}
+                      progress={uploadPct}
+                      onClick={() => fileInput.current?.click()}
+                      icon={<FileText size={22} />}
+                      label={form.fileUrl ? form.fileName || 'File uploaded' : 'Add an optional file'}
+                      hint={form.fileUrl ? [formatBytes(form.fileSize), 'Click to replace it'].filter(Boolean).join(' · ') : 'Scope, brief or proposal'}
+                      done={!!form.fileUrl}
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="space-y-3">
-                <p className="text-sm font-semibold">Cover image <span className="font-normal text-muted-foreground">(optional)</span></p>
+                <p className="text-sm font-semibold">Cover image</p>
                 <input ref={coverInput} type="file" accept="image/*" hidden onChange={e => pickFile(e.target.files?.[0], 'cover')} />
                 <div className="flex items-center gap-5">
                   <div className="grid h-28 w-40 place-items-center overflow-hidden rounded-card border border-border bg-muted">
@@ -509,7 +1122,7 @@ export default function ProductEditor() {
             </div>
           )}
 
-          {step === 2 && (
+          {showCurriculum && step === 2 && (
             <CurriculumEditor
               lessons={lessons}
               onAdd={() => setLessons(prev => [...prev, newLesson(prev.at(-1)?.section_title)])}
@@ -524,54 +1137,210 @@ export default function ProductEditor() {
               <div className="space-y-4">
                 <div>
                   <p className="text-sm font-semibold">Price</p>
-                  <p className="text-sm text-muted-foreground">Leave it free, or set a price. Choose the currency explicitly.</p>
+                  <p className="text-sm text-muted-foreground">Leave it free, or set a price in naira. Existing dollar listings can be switched to naira.</p>
                 </div>
                 <div className="flex gap-2">
                   <Button variant={isFree ? 'primary' : 'outline'} size="sm" onClick={() => set({ price: '' })}>Free</Button>
                   <Button variant={!isFree ? 'primary' : 'outline'} size="sm" onClick={() => set({ price: form.price || (form.currency === 'NGN' ? '5000' : '10') })}>Paid</Button>
                 </div>
                 {!isFree && (
-                  <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-5">
+                    {isService && (
+                      <div className="space-y-2">
+                        <p className="text-sm font-semibold">How do you charge?</p>
+                        <div className="grid gap-2 sm:grid-cols-3">
+                          {([
+                            { id: 'fixed', label: 'Fixed', hint: 'One price for the scope' },
+                            { id: 'deposit', label: 'Deposit', hint: 'Collect part now' },
+                            { id: 'hourly', label: 'Hourly', hint: 'Rate × minimum hours' },
+                          ] as const).map(option => {
+                            const active = form.pricingMode === option.id;
+                            return (
+                              <button
+                                key={option.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => set({ pricingMode: option.id })}
+                                className={cn(
+                                  'rounded-control border p-3 text-left transition-colors',
+                                  active ? 'border-primary bg-primary/10' : 'border-border hover:border-border-strong',
+                                )}
+                              >
+                                <span className="block text-sm font-semibold">{option.label}</span>
+                                <span className="mt-0.5 block text-xs text-muted-foreground">{option.hint}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                    <div className="space-y-2">
+                      <p className="text-sm font-semibold">Who pays the platform fee?</p>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {([
+                          { id: 'seller', label: 'I cover it', hint: 'Deducted from what you collect now.' },
+                          { id: 'buyer', label: 'Buyer covers it', hint: 'Added at checkout; you receive the full amount due now.' },
+                        ] as const).map(option => {
+                          const active = form.feePayer === option.id;
+                          return (
+                            <button
+                              key={option.id}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => set({ feePayer: option.id })}
+                              className={cn(
+                                'rounded-control border p-4 text-left transition-colors',
+                                active ? 'border-primary bg-primary/10' : 'border-border hover:border-border-strong',
+                              )}
+                            >
+                              <span className="block text-sm font-semibold">{option.label}</span>
+                              <span className="mt-0.5 block text-xs text-muted-foreground">{option.hint}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2">
                     <div className="space-y-4">
-                      <Field label="Price" htmlFor="p-price">
-                        <Input id="p-price" type="number" min={1} step={form.currency === 'NGN' ? 100 : 0.5} value={form.price} onChange={e => set({ price: e.target.value })} placeholder={form.currency === 'NGN' ? '5000' : '10'} />
+                      <Field label={priceFieldLabel} htmlFor="p-price">
+                        <Input
+                          id="p-price"
+                          type="number"
+                          inputMode="decimal"
+                          min={1}
+                          step={form.currency === 'NGN' ? 1 : 0.5}
+                          value={form.price}
+                          onChange={e => set({ price: e.target.value })}
+                          placeholder={form.currency === 'NGN' ? '5000' : '10'}
+                        />
                       </Field>
+                      {isService && servicePricingMode === 'deposit' && (
+                        <div className="space-y-3 rounded-control border border-border p-3">
+                          <p className="text-sm font-semibold">Collect now</p>
+                          <div className="flex gap-2">
+                            <Button variant={form.depositKind === 'percent' ? 'primary' : 'outline'} size="sm" onClick={() => set({ depositKind: 'percent' })}>
+                              Percentage
+                            </Button>
+                            <Button variant={form.depositKind === 'amount' ? 'primary' : 'outline'} size="sm" onClick={() => set({ depositKind: 'amount' })}>
+                              Fixed amount
+                            </Button>
+                          </div>
+                          {form.depositKind === 'percent' ? (
+                            <Field label="Deposit (%)" htmlFor="p-deposit-percent" hint="The rest is invoiced on delivery.">
+                              <Input
+                                id="p-deposit-percent"
+                                type="number"
+                                inputMode="numeric"
+                                min={1}
+                                max={100}
+                                step={1}
+                                value={form.depositPercent}
+                                onChange={e => set({ depositPercent: e.target.value })}
+                              />
+                            </Field>
+                          ) : (
+                            <Field label={`Deposit (${currencySymbol})`} htmlFor="p-deposit-amount" hint="The rest is invoiced on delivery.">
+                              <Input
+                                id="p-deposit-amount"
+                                type="number"
+                                inputMode="decimal"
+                                min={1}
+                                step={form.currency === 'NGN' ? 1 : 0.5}
+                                value={form.depositAmount}
+                                onChange={e => set({ depositAmount: e.target.value })}
+                                placeholder={form.currency === 'NGN' ? '50000' : '50'}
+                              />
+                            </Field>
+                          )}
+                          <p className="text-xs text-muted-foreground">
+                            Due now {formatPrice(dueListMinor, form.currency)} of {formatPrice(priceMinor, form.currency)}.
+                          </p>
+                        </div>
+                      )}
+                      {isService && servicePricingMode === 'hourly' && (
+                        <Field label="Minimum hours" htmlFor="p-min-hours" hint="Checkout collects this minimum; extra hours are agreed after.">
+                          <Input
+                            id="p-min-hours"
+                            type="number"
+                            inputMode="numeric"
+                            min={1}
+                            step={1}
+                            value={form.minHours}
+                            onChange={e => set({ minHours: e.target.value })}
+                          />
+                        </Field>
+                      )}
                       <div className="space-y-2">
                         <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-muted-foreground">Currency</p>
                         <div className="flex gap-2">
-                          {(['NGN', 'USD'] as const).map(code => (
-                            <button
-                              key={code}
-                              type="button"
-                              aria-pressed={form.currency === code}
-                              onClick={() => set({ currency: code })}
-                              className={cn(
-                                'rounded-control border px-3 py-2 text-sm font-semibold transition-colors',
-                                form.currency === code
-                                  ? 'border-primary bg-primary/10 text-foreground'
-                                  : 'border-border text-muted-foreground hover:border-border-strong hover:text-foreground',
-                              )}
-                            >
-                              {code}
-                            </button>
-                          ))}
+                          {(['NGN', 'USD'] as const).map(code => {
+                            // USD checkout is paused, so a naira listing must not be switchable to
+                            // dollars. An existing dollar listing can still switch back to naira.
+                            const locked = code === 'USD' && form.currency !== 'USD';
+                            return (
+                              <button
+                                key={code}
+                                type="button"
+                                aria-pressed={form.currency === code}
+                                disabled={locked}
+                                title={locked ? 'USD checkout is paused. Price this listing in naira.' : undefined}
+                                onClick={() => { if (!locked) set({ currency: code }); }}
+                                className={cn(
+                                  'rounded-control border px-3 py-2 text-sm font-semibold transition-colors',
+                                  form.currency === code
+                                    ? 'border-primary bg-primary/10 text-foreground'
+                                    : 'border-border text-muted-foreground hover:border-border-strong hover:text-foreground',
+                                  locked && 'cursor-not-allowed opacity-50 hover:border-border hover:text-muted-foreground',
+                                )}
+                              >
+                                {code} {code === 'NGN' ? '₦' : '$'}
+                              </button>
+                            );
+                          })}
                         </div>
                         <p className="text-xs text-muted-foreground">
                           {form.currency === 'NGN'
-                            ? 'Charged with Paystack. Naira prices are stored as kobo. Switching currency never converts the number.'
-                            : 'Charged with Paystack. US dollar prices are stored as cents. Switching currency never converts the number.'}
+                            ? 'Charged with Paystack in naira. Naira prices are stored as kobo. Switching currency never converts the number.'
+                            : 'This listing is in US dollars. USD checkout is paused, so switch to naira to make it buyable again.'}
                         </p>
                       </div>
                     </div>
-                    <div className="space-y-1 self-start rounded-control bg-muted p-4 text-sm">
+                    <div className="space-y-1.5 self-start rounded-control bg-muted p-4 text-sm">
+                      {servicePricingMode === 'deposit' ? (
+                        <>
+                          <div className="flex justify-between text-muted-foreground">
+                            <span>Scope total</span>
+                            <span>{formatPrice(priceMinor, form.currency)}</span>
+                          </div>
+                          <div className="flex justify-between text-muted-foreground">
+                            <span>Deposit due now</span>
+                            <span>{formatPrice(dueListMinor, form.currency)}</span>
+                          </div>
+                        </>
+                      ) : servicePricingMode === 'hourly' ? (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>Rate × {minHoursValue} hr minimum</span>
+                          <span>{formatPrice(dueListMinor, form.currency)}</span>
+                        </div>
+                      ) : (
+                        <div className="flex justify-between text-muted-foreground">
+                          <span>List price</span>
+                          <span>{formatPrice(priceMinor, form.currency)}</span>
+                        </div>
+                      )}
                       <div className="flex justify-between text-muted-foreground">
                         <span>Platform fee ({PLATFORM_FEE_PERCENT}%)</span>
                         <span>{formatPrice(feeMinor, form.currency)}</span>
                       </div>
-                      <div className="flex justify-between font-semibold">
-                        <span>You receive</span>
-                        <span>{formatPrice(priceMinor - feeMinor, form.currency)}</span>
+                      <div className="flex justify-between border-t border-border/60 pt-1.5 font-semibold">
+                        <span>{servicePricingMode === 'fixed' ? 'Buyer pays' : 'Buyer pays now'}</span>
+                        <span>{formatPrice(buyerTotalMinor, form.currency)}</span>
                       </div>
+                      <div className="flex justify-between text-muted-foreground">
+                        <span>{servicePricingMode === 'fixed' ? 'You receive' : 'You receive now'}</span>
+                        <span>{formatPrice(sellerNetMinor, form.currency)}</span>
+                      </div>
+                    </div>
                     </div>
                   </div>
                 )}
@@ -581,14 +1350,56 @@ export default function ProductEditor() {
                 <div className="flex items-start gap-3 rounded-card border border-border bg-surface p-4 text-sm">
                   <Wallet size={18} className="mt-0.5 shrink-0 text-primary" />
                   <div className="flex-1 space-y-1">
-                    <p className="font-semibold">Payouts are coming soon</p>
+                    <p className="font-semibold">Naira payouts are live</p>
                     <p className="text-muted-foreground">
-                      You can still sell paid products. Earnings stay in your Kith balance until
-                      withdrawals open.
+                      Paid listings are charged in naira through Paystack. Add your bank in{' '}
+                      <Link to="/studio/payouts" className="font-semibold text-primary hover:underline">
+                        Studio payouts
+                      </Link>{' '}
+                      to withdraw your earnings.
                     </p>
                   </div>
                 </div>
               )}
+
+              <div className="space-y-3">
+                <div>
+                  <p className="text-sm font-semibold">Visibility</p>
+                  <p className="text-sm text-muted-foreground">Public listings appear in the market. Unlisted listings are only reachable by link.</p>
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {([
+                    { id: 'public', label: 'Public', hint: 'Show in the marketplace and search' },
+                    { id: 'unlisted', label: 'Unlisted', hint: 'Share the link directly' },
+                  ] as const).map(option => {
+                    const active = form.visibility === option.id;
+                    return (
+                      <button
+                        key={option.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => set({ visibility: option.id })}
+                        className={cn(
+                          'rounded-control border p-4 text-left transition-colors',
+                          active ? 'border-primary bg-primary/10' : 'border-border hover:border-border-strong',
+                        )}
+                      >
+                        <span className="block text-sm font-semibold">{option.label}</span>
+                        <span className="mt-0.5 block text-xs text-muted-foreground">{option.hint}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid gap-5 sm:grid-cols-2">
+                <Field label="License" optional htmlFor="p-license" hint="How buyers may use the work.">
+                  <Textarea id="p-license" rows={3} value={form.license} onChange={e => set({ license: e.target.value })} placeholder="Personal use. No resale or redistribution." maxLength={600} />
+                </Field>
+                <Field label="Refund policy" optional htmlFor="p-refund" hint="Keep it short and fair.">
+                  <Textarea id="p-refund" rows={3} value={form.refundPolicy} onChange={e => set({ refundPolicy: e.target.value })} placeholder="All sales are final. Message me if something is wrong with the file." maxLength={600} />
+                </Field>
+              </div>
 
               <div className="space-y-3 rounded-card border border-border p-5">
                 <p className="text-sm font-semibold">Summary</p>
@@ -597,12 +1408,60 @@ export default function ProductEditor() {
                   <dd className="truncate">{form.title || '—'}</dd>
                   <dt className="text-muted-foreground">Type</dt>
                   <dd>{TYPES.find(t => t.id === form.productType)?.label ?? '—'}</dd>
-                  <dt className="text-muted-foreground">File</dt>
-                  <dd>{form.fileUrl ? 'Uploaded' : 'None'}</dd>
+                  <dt className="text-muted-foreground">Delivery</dt>
+                  <dd>{isService ? 'Service' : form.fileUrl ? 'File uploaded' : 'None'}</dd>
                   <dt className="text-muted-foreground">Lessons</dt>
                   <dd>{summaryLessons}</dd>
-                  <dt className="text-muted-foreground">Price</dt>
-                  <dd>{isFree ? 'Free' : formatPrice(priceMinor, form.currency)}</dd>
+                  <dt className="text-muted-foreground">What's included</dt>
+                  <dd>{whatIncluded.length > 0 ? `${whatIncluded.length} item${whatIncluded.length === 1 ? '' : 's'}` : '—'}</dd>
+                  <dt className="text-muted-foreground">Pricing</dt>
+                  <dd>
+                    {isFree
+                      ? 'Free'
+                      : !isService
+                        ? 'One-time'
+                        : servicePricingMode === 'deposit'
+                          ? 'Deposit'
+                          : servicePricingMode === 'hourly'
+                            ? 'Hourly'
+                            : 'Fixed price'}
+                  </dd>
+                  <dt className="text-muted-foreground">
+                    {servicePricingMode === 'hourly' ? 'Hourly rate' : servicePricingMode === 'deposit' ? 'Scope total' : 'List price'}
+                  </dt>
+                  <dd>{isFree ? '—' : formatPrice(priceMinor, form.currency)}</dd>
+                  {!isFree && servicePricingMode === 'hourly' && (
+                    <>
+                      <dt className="text-muted-foreground">Minimum</dt>
+                      <dd>{minHoursValue} hr</dd>
+                    </>
+                  )}
+                  {!isFree && (
+                    <>
+                      {servicePricingMode !== 'fixed' && (
+                        <>
+                          <dt className="text-muted-foreground">Due now</dt>
+                          <dd>{formatPrice(dueListMinor, form.currency)}</dd>
+                        </>
+                      )}
+                      <dt className="text-muted-foreground">Platform fee</dt>
+                      <dd>
+                        {formatPrice(feeMinor, form.currency)} · {form.feePayer === 'buyer' ? 'buyer pays' : 'you pay'}
+                      </dd>
+                      <dt className="text-muted-foreground">Buyer pays{servicePricingMode === 'fixed' ? '' : ' now'}</dt>
+                      <dd>{formatPrice(buyerTotalMinor, form.currency)}</dd>
+                      <dt className="text-muted-foreground">You receive{servicePricingMode === 'fixed' ? '' : ' now'}</dt>
+                      <dd>{formatPrice(sellerNetMinor, form.currency)}</dd>
+                    </>
+                  )}
+                  <dt className="text-muted-foreground">Visibility</dt>
+                  <dd className="capitalize">{form.visibility}</dd>
+                  {form.slug && (
+                    <>
+                      <dt className="text-muted-foreground">Link</dt>
+                      <dd className="truncate text-primary">/products/{form.slug}</dd>
+                    </>
+                  )}
                 </dl>
               </div>
             </div>
@@ -622,48 +1481,155 @@ export default function ProductEditor() {
         )}
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Button variant="ghost" onClick={() => goTo(Math.max(0, step - 1))} disabled={step === 0} leftIcon={<ArrowLeft size={16} />}>
+          <Button variant="ghost" onClick={() => (step === firstStepIndex ? goBack() : goTo(prevStepIndex(step)))} leftIcon={<ArrowLeft size={16} />}>
             Back
           </Button>
 
-          {step < STEPS.length - 1 ? (
-            <Button onClick={() => goTo(step + 1)} rightIcon={<ArrowRight size={16} />}>
+          {step < lastStepIndex ? (
+            <Button onClick={() => goTo(nextStepIndex(step))} rightIcon={<ArrowRight size={16} />}>
               Continue
             </Button>
           ) : (
             <div className="flex flex-wrap gap-2">
-              <Button variant="outline" onClick={() => save('draft')} loading={saving === 'draft'} disabled={!!saving}>
-                Save draft
-              </Button>
+              {!isPublished && (
+                <Button variant="outline" onClick={() => save('draft')} loading={saving === 'draft'} disabled={!!saving}>
+                  Save draft
+                </Button>
+              )}
               <Button onClick={() => save('publish')} loading={saving === 'publish'} disabled={!!saving || !!uploading} leftIcon={<CheckCircle2 size={16} />}>
                 {isPublished ? 'Save changes' : 'Publish'}
               </Button>
             </div>
           )}
         </div>
+
+        <Dialog
+          open={confirmDeleteDraft}
+          onClose={() => (deletingDraft ? undefined : setConfirmDeleteDraft(false))}
+          title="Delete this draft?"
+          description="This removes the draft listing and its local autosave copy. This cannot be undone."
+          size="sm"
+          footer={
+            <>
+              <Button variant="ghost" onClick={() => setConfirmDeleteDraft(false)} disabled={deletingDraft}>
+                Keep draft
+              </Button>
+              <Button variant="danger" onClick={deleteDraft} loading={deletingDraft} leftIcon={<Trash2 size={14} />}>
+                Delete draft
+              </Button>
+            </>
+          }
+        >
+          <p className="text-sm text-muted-foreground">
+            If you only want to start over with a blank form, use “Discard draft” instead.
+          </p>
+        </Dialog>
       </div>
     </div>
   );
 }
 
-function Stepper({ current, onSelect }: { current: number; onSelect: (i: number) => void }) {
+interface StepItem {
+  index: number;
+  label: string;
+}
+
+function TypePicker({
+  value,
+  onSelect,
+  onSendLove,
+}: {
+  value: string;
+  onSelect: (id: string) => void;
+  onSendLove: () => void;
+}) {
   return (
-    <ol className="grid grid-cols-4 gap-2">
-      {STEPS.map((label, i) => {
-        const done = i < current;
-        const active = i === current;
+    <div className="space-y-8">
+      <section className="space-y-3">
+        <div>
+          <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-muted-foreground">Gift page</p>
+          <p className="text-xs text-muted-foreground">Collect any amount for a moment that matters.</p>
+        </div>
+        <button
+          type="button"
+          onClick={onSendLove}
+          className="group flex w-full items-start gap-4 rounded-card border border-[#f3a6c9]/40 bg-gradient-to-r from-[#f3a6c9]/12 via-surface to-surface p-4 text-left transition-colors hover:border-[#f3a6c9]/70"
+        >
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-control bg-[#f3a6c9]/15 text-[#c97fa0]">
+            <Heart size={20} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="font-display text-base font-bold">Send Love page</span>
+              <span className="rounded-pill bg-[#f3a6c9]/20 px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.14em] text-[#b96b8e]">
+                Gift
+              </span>
+            </span>
+            <span className="mt-1 block text-xs leading-relaxed text-muted-foreground">
+              A shareable page for a birthday, goal, item or farewell. Anyone can gift the full amount
+              or add what they can — no account needed.
+            </span>
+          </span>
+          <ArrowRight size={16} className="mt-1 shrink-0 text-[#c97fa0] transition-transform group-hover:translate-x-0.5" />
+        </button>
+      </section>
+
+      {PRODUCT_FAMILIES.map(family => {
+        const types = PRODUCT_TYPES.filter(
+          type => type.id !== 'all' && (family.types as readonly string[]).includes(type.id),
+        );
+        if (types.length === 0) return null;
         return (
-          <li key={label}>
+          <section key={family.id} className="space-y-3">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-muted-foreground">{family.label}</p>
+              <p className="text-xs text-muted-foreground">{family.hint}</p>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {types.map(type => {
+                const active = value === type.id;
+                return (
+                  <button
+                    key={type.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onSelect(type.id)}
+                    className={cn(
+                      'rounded-card border p-4 text-left transition-colors',
+                      active ? 'border-primary bg-primary/10' : 'border-border hover:border-border-strong',
+                    )}
+                  >
+                    <span className="block text-sm font-semibold">{type.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function Stepper({ current, steps, onSelect }: { current: number; steps: StepItem[]; onSelect: (i: number) => void }) {
+  const currentPos = Math.max(0, steps.findIndex(step => step.index === current));
+  return (
+    <ol className="grid gap-2" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
+      {steps.map((step, i) => {
+        const done = i < currentPos;
+        const active = i === currentPos;
+        return (
+          <li key={step.index}>
             <button
               type="button"
-              onClick={() => onSelect(i)}
+              onClick={() => onSelect(step.index)}
               aria-current={active ? 'step' : undefined}
               className={cn('flex w-full items-center gap-2 rounded-control border px-3 py-2.5 text-left text-xs font-semibold transition-colors sm:text-sm', active ? 'border-primary bg-primary/10' : done ? 'border-border text-foreground' : 'border-border text-muted-foreground')}
             >
               <span className={cn('grid h-5 w-5 shrink-0 place-items-center rounded-full text-[10px]', done || active ? 'bg-primary text-primary-foreground' : 'bg-muted')}>
                 {done ? '✓' : i + 1}
               </span>
-              <span className="truncate">{label}</span>
+              <span className="truncate">{step.label}</span>
             </button>
           </li>
         );

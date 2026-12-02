@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Megaphone, Star, Trophy } from 'lucide-react';
 import { Badge, Card, Skeleton } from '../ui';
 import { initialsOf, typeLabel } from './MarketCard';
-import { fetchPromoted, fetchTopSellers, MarketProduct, TopSeller } from '../../lib/marketplace';
+import { fetchPromoted, fetchTopSellers, buyerHourlyCents, buyerPriceCents, pricingModeOf, MarketProduct, productHref, TopSeller } from '../../lib/marketplace';
 import { formatPrice } from '../../lib/payments';
 
 function Stars({ value }: { value: number }) {
@@ -44,7 +44,7 @@ export function TopSellers() {
             const rating = s.rating === null ? null : Number(s.rating);
             return (
               <li key={s.creator_uid}>
-                <Link to={`/creators/${s.creator_uid}`} className="flex items-center gap-3 rounded-control p-1.5 -m-1.5 transition-colors hover:bg-muted">
+                <Link to={`/creators/${s.creator_uid}/shop`} className="flex items-center gap-3 rounded-control p-1.5 -m-1.5 transition-colors hover:bg-muted">
                   <span className="w-4 text-center text-xs font-bold text-muted-foreground">{i + 1}</span>
                   <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary/15 text-xs font-bold text-primary">
                     {initialsOf(s.creator_name)}
@@ -99,7 +99,7 @@ export function PromotedProducts() {
         <ul className="space-y-3">
           {products.map(p => (
             <li key={p.id}>
-              <Link to={`/products/${p.id}`} className="group flex items-center gap-3 rounded-control p-1.5 -m-1.5 transition-colors hover:bg-muted">
+              <Link to={productHref(p)} className="group flex items-center gap-3 rounded-control p-1.5 -m-1.5 transition-colors hover:bg-muted">
                 <span className="h-12 w-16 shrink-0 overflow-hidden rounded-control bg-muted">
                   {p.cover_url ? (
                     <img src={p.cover_url} alt="" loading="lazy" className="h-full w-full object-cover" />
@@ -113,7 +113,15 @@ export function PromotedProducts() {
                   <span className="block truncate text-sm font-semibold group-hover:text-primary">{p.title}</span>
                   <span className="flex items-center gap-2 text-xs text-muted-foreground">
                     <Badge variant="primary">Promoted</Badge>
-                    <span>{p.price_cents === 0 ? 'Free' : formatPrice(p.price_cents, p.currency)}</span>
+                    <span>
+                      {p.price_cents === 0
+                        ? 'Free'
+                        : pricingModeOf(p) === 'hourly'
+                          ? `${formatPrice(buyerHourlyCents(p), p.currency)}/hr`
+                          : pricingModeOf(p) === 'deposit'
+                            ? `${formatPrice(buyerPriceCents(p), p.currency)} deposit`
+                            : formatPrice(buyerPriceCents(p), p.currency)}
+                    </span>
                   </span>
                 </span>
               </Link>

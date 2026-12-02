@@ -33,18 +33,20 @@ interface Insert {
   row: any;
 }
 
-function fakeDb(state: { inserts: Insert[]; updates: Array<{ table: string; row: any }>; order: any; product: any }) {
+function fakeDb(state: { inserts: Insert[]; updates: Array<{ table: string; row: any }>; order: any; product: any; lovePage?: any; loveContributions?: any[] }) {
   const client: any = {
     from(table: string) {
       const query: any = { table, __update: null };
       query.select = () => query;
       query.eq = () => query;
+      query.order = () => query;
       query.maybeSingle = async () => {
         if (table === 'products') return { data: state.product, error: null };
         if (table === 'creator_accounts') return { data: { provider: 'stripe', payouts_enabled: true }, error: null };
         if (table === 'users') return { data: { email: 'buyer@example.com', display_name: 'Buyer' }, error: null };
         if (table === 'purchases') return { data: null, error: null };
         if (table === 'orders') return { data: state.order, error: null };
+        if (table === 'love_pages') return { data: state.lovePage ?? null, error: null };
         return { data: null, error: null };
       };
       query.single = async () => {
@@ -69,7 +71,10 @@ function fakeDb(state: { inserts: Insert[]; updates: Array<{ table: string; row:
           if (table === 'orders' && query.__update.status === 'paid') state.order.status = 'paid';
           if (table === 'orders' && query.__update.status === 'failed') state.order.status = 'failed';
         }
-        return Promise.resolve({ error: null }).then(resolve, reject);
+        if (table === 'love_contributions' && !query.__update) {
+          return Promise.resolve({ data: state.loveContributions ?? [], error: null }).then(resolve, reject);
+        }
+        return Promise.resolve({ error: null, data: null }).then(resolve, reject);
       };
       return query;
     },
@@ -112,6 +117,17 @@ describe('payment engine', () => {
         currency: 'NGN',
       },
       order: null,
+      lovePage: {
+        id: '22222222-2222-4222-8222-222222222222',
+        owner_id: SELLER,
+        title: 'Ada’s birthday',
+        status: 'active',
+        currency: 'NGN',
+        target_cents: 500000,
+        fee_payer: 'buyer',
+        allow_overfunding: true,
+      },
+      loveContributions: [],
     };
 
     mocks.supabaseAdmin.mockReturnValue(fakeDb(state));
@@ -165,6 +181,121 @@ describe('payment engine', () => {
         metadata: expect.objectContaining({ orderId: order.id, buyerId: BUYER, provider: 'paystack' }),
       }),
     );
+  });
+
+  it('adds the platform fee to the buyer total when the buyer covers it', async () => {
+    state.product = { ...state.product, fee_payer: 'buyer' };
+    const { createCheckout } = await import('../api/_lib/payments.js');
+    const result = await createCheckout(
+      { kind: 'product', targetId: 'product-1', provider: 'paystack' },
+      'Bearer token',
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      provider: 'paystack',
+      currency: 'NGN',
+      amountMinor: 550000,
+    });
+
+    const order = state.inserts.find((i: Insert) => i.table === 'orders')?.row;
+    expect(order).toMatchObject({
+      total_cents: 550000,
+      fee_cents: 50000,
+      // The creator still receives their full list price; the buyer paid the fee on top.
+      seller_cents: 500000,
+    });
+
+    const item = state.inserts.find((i: Insert) => i.table === 'order_items')?.row?.[0];
+    expect(item).toMatchObject({
+      unit_price_cents: 550000,
+      platform_fee_cents: 50000,
+      creator_amount_cents: 500000,
+    });
+
+    expect(mocks.initializeTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({ amountMinor: 550000, currency: 'NGN' }),
+    );
+  });
+
+  it('collects only the deposit now for a deposit service', async () => {
+    state.product = {
+      ...state.product,
+      product_type: 'service',
+      pricing_mode: 'deposit',
+      price_cents: 120000,
+      deposit_percent: 50,
+    };
+    const { createCheckout } = await import('../api/_lib/payments.js');
+    const result = await createCheckout(
+      { kind: 'product', targetId: 'product-1', provider: 'paystack' },
+      'Bearer token',
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ amountMinor: 60000 });
+
+    const order = state.inserts.find((i: Insert) => i.table === 'orders')?.row;
+    expect(order).toMatchObject({
+      total_cents: 60000,
+      fee_cents: 6000,
+      seller_cents: 54000,
+    });
+    expect(order.metadata).toMatchObject({
+      pricingMode: 'deposit',
+      listAmountMinor: 120000,
+      amountDueMinor: 60000,
+    });
+  });
+
+  it('charges the hourly minimum and lets the buyer cover the fee', async () => {
+    state.product = {
+      ...state.product,
+      product_type: 'service',
+      pricing_mode: 'hourly',
+      price_cents: 15000,
+      min_hours: 4,
+      fee_payer: 'buyer',
+    };
+    const { createCheckout } = await import('../api/_lib/payments.js');
+    const result = await createCheckout(
+      { kind: 'product', targetId: 'product-1', provider: 'paystack' },
+      'Bearer token',
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ amountMinor: 66000 });
+
+    const order = state.inserts.find((i: Insert) => i.table === 'orders')?.row;
+    expect(order).toMatchObject({
+      total_cents: 66000,
+      fee_cents: 6000,
+      seller_cents: 60000,
+    });
+    expect(order.metadata).toMatchObject({
+      pricingMode: 'hourly',
+      listAmountMinor: 15000,
+      amountDueMinor: 60000,
+    });
+  });
+
+  it('collects a fixed deposit amount when one is set', async () => {
+    state.product = {
+      ...state.product,
+      product_type: 'service',
+      pricing_mode: 'deposit',
+      price_cents: 120000,
+      deposit_percent: 50,
+      deposit_amount_cents: 30000,
+    };
+    const { getCheckoutOptions } = await import('../api/_lib/payments.js');
+    const options = await getCheckoutOptions({ kind: 'product', targetId: 'product-1' }, 'Bearer token');
+
+    expect(options.body).toMatchObject({
+      amountMinor: 30000,
+      feeMinor: 3000,
+      feePayer: 'seller',
+    });
   });
 
   it('offers only active providers that can charge the order currency', async () => {
@@ -413,5 +544,264 @@ describe('payment engine', () => {
     expect(result.status).toBe(401);
     expect(state.inserts).toHaveLength(0);
     expect(mocks.verifyTransaction).not.toHaveBeenCalled();
+  });
+
+  it('prices a Send Love gift with the fee added on top when the giver covers it', async () => {
+    const { createCheckout } = await import('../api/_lib/payments.js');
+    const result = await createCheckout(
+      {
+        kind: 'love_contribution',
+        targetId: '22222222-2222-4222-8222-222222222222',
+        amountMinor: 100_000,
+        coverFee: true,
+        contributorName: 'Ada',
+        contributorEmail: 'buyer@example.com',
+        provider: 'paystack',
+      },
+      'Bearer token',
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ amountMinor: 110_000, currency: 'NGN' });
+
+    const order = state.inserts.find((i: Insert) => i.table === 'orders')?.row;
+    expect(order).toMatchObject({
+      kind: 'love_contribution',
+      buyer_id: BUYER,
+      total_cents: 110_000,
+      fee_cents: 10_000,
+      seller_cents: 100_000,
+      funds_held: true,
+    });
+    expect(order.metadata).toMatchObject({
+      pageId: '22222222-2222-4222-8222-222222222222',
+      contributionAmountMinor: 100_000,
+      feePayer: 'buyer',
+      coverFee: true,
+      // The beneficiary's target is only credited the gift itself.
+      pageOwnerId: SELLER,
+    });
+  });
+
+  it('prices a Send Love gift with the fee deducted from the host share', async () => {
+    state.lovePage = { ...state.lovePage, fee_payer: 'seller' };
+    const { createCheckout } = await import('../api/_lib/payments.js');
+    const result = await createCheckout(
+      {
+        kind: 'love_contribution',
+        targetId: '22222222-2222-4222-8222-222222222222',
+        amountMinor: 100_000,
+        coverFee: false,
+        contributorName: 'Ada',
+        contributorEmail: 'buyer@example.com',
+        provider: 'paystack',
+      },
+      'Bearer token',
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ amountMinor: 100_000, currency: 'NGN' });
+
+    const order = state.inserts.find((i: Insert) => i.table === 'orders')?.row;
+    expect(order).toMatchObject({
+      total_cents: 100_000,
+      fee_cents: 10_000,
+      // The host absorbs the fee; progress counts the net.
+      seller_cents: 90_000,
+    });
+    expect(order.metadata).toMatchObject({ feePayer: 'seller', coverFee: false });
+  });
+
+  it('clamps a Send Love gift to the balance left when overfunding is off', async () => {
+    state.lovePage = { ...state.lovePage, allow_overfunding: false };
+    state.loveContributions = [{ net_cents: 450_000 }];
+    const { createCheckout } = await import('../api/_lib/payments.js');
+    const result = await createCheckout(
+      {
+        kind: 'love_contribution',
+        targetId: '22222222-2222-4222-8222-222222222222',
+        amountMinor: 100_000,
+        coverFee: true,
+        contributorName: 'Ada',
+        contributorEmail: 'buyer@example.com',
+        provider: 'paystack',
+      },
+      'Bearer token',
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ amountMinor: 55_000 });
+
+    const order = state.inserts.find((i: Insert) => i.table === 'orders')?.row;
+    expect(order).toMatchObject({
+      total_cents: 55_000,
+      fee_cents: 5_000,
+      seller_cents: 50_000,
+    });
+    expect(order.metadata).toMatchObject({ contributionAmountMinor: 50_000, remainingBeforeMinor: 50_000 });
+  });
+
+  it('refuses a Send Love gift once a closed page reaches its target', async () => {
+    state.lovePage = { ...state.lovePage, allow_overfunding: false };
+    state.loveContributions = [{ net_cents: 500_000 }];
+    const { createCheckout } = await import('../api/_lib/payments.js');
+    const result = await createCheckout(
+      {
+        kind: 'love_contribution',
+        targetId: '22222222-2222-4222-8222-222222222222',
+        amountMinor: 100_000,
+        contributorName: 'Ada',
+        contributorEmail: 'ada@example.com',
+        provider: 'paystack',
+      },
+      'Bearer token',
+    );
+
+    expect(result.status).toBe(409);
+    expect(String(result.body.error)).toMatch(/reached its target/i);
+    expect(state.inserts.some((i: Insert) => i.table === 'orders')).toBe(false);
+  });
+
+  it('lets a guest gift create a synthetic buyer and a receipt token', async () => {
+    mocks.uidFromAuthHeader.mockResolvedValue(null);
+    const { createCheckout } = await import('../api/_lib/payments.js');
+    const result = await createCheckout({
+      kind: 'love_contribution',
+      targetId: '22222222-2222-4222-8222-222222222222',
+      amountMinor: 100_000,
+      coverFee: true,
+      contributorName: 'Guest Giver',
+      contributorEmail: 'guest@example.com',
+      contributorPhone: '+2348012345678',
+      message: 'Happy birthday!',
+      provider: 'paystack',
+    });
+
+    expect(result.status).toBe(200);
+
+    const guest = state.inserts.find((i: Insert) => i.table === 'users')?.row;
+    expect(guest).toMatchObject({ email: 'guest@example.com', display_name: 'Guest Giver' });
+    expect(guest.id).toMatch(/^guest_/);
+
+    const order = state.inserts.find((i: Insert) => i.table === 'orders')?.row;
+    expect(order).toMatchObject({ kind: 'love_contribution', buyer_id: guest.id });
+    expect(order.metadata).toMatchObject({
+      contributorId: null,
+      contributorName: 'Guest Giver',
+      contributorEmail: 'guest@example.com',
+      contributorPhone: '+2348012345678',
+      message: 'Happy birthday!',
+    });
+    expect(typeof order.metadata.loveToken).toBe('string');
+    expect(order.metadata.loveToken.length).toBeGreaterThan(20);
+
+    expect(mocks.initializeTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        email: 'guest@example.com',
+        callbackUrl: expect.stringContaining(`loveToken=${order.metadata.loveToken}`),
+      }),
+    );
+  });
+
+  it('records a paid Send Love contribution against the host ledger', async () => {
+    const { __testing } = await import('../api/_lib/payments.js');
+    state.order = {
+      id: ORDER_ID,
+      buyer_id: BUYER,
+      status: 'pending',
+      provider: 'paystack',
+      total_cents: 110_000,
+      currency: 'NGN',
+      kind: 'love_contribution',
+      target_id: '22222222-2222-4222-8222-222222222222',
+      seller_id: SELLER,
+      seller_cents: 100_000,
+      fee_cents: 10_000,
+      funds_held: true,
+      metadata: {
+        orderId: ORDER_ID,
+        buyerId: BUYER,
+        pageId: '22222222-2222-4222-8222-222222222222',
+        contributionAmountMinor: 100_000,
+        contributorId: BUYER,
+        contributorName: 'Ada',
+        contributorEmail: 'buyer@example.com',
+        loveToken: 'token-1234567890-abcdefghij',
+      },
+    };
+
+    await __testing.fulfilOrder(ORDER_ID, 'paystack', {
+      status: 'success',
+      reference: ORDER_ID,
+      providerTransactionId: 'love-tx-1',
+      amountMinor: 110_000,
+      currency: 'NGN',
+      customerEmail: 'buyer@example.com',
+      metadata: { orderId: ORDER_ID, buyerId: BUYER },
+    });
+
+    expect(state.updates).toContainEqual({
+      table: 'orders',
+      row: expect.objectContaining({ status: 'paid', provider_transaction_id: 'love-tx-1' }),
+    });
+
+    const contribution = state.inserts.find((i: Insert) => i.table === 'love_contributions')?.row;
+    expect(contribution).toMatchObject({
+      page_id: '22222222-2222-4222-8222-222222222222',
+      order_id: ORDER_ID,
+      buyer_id: BUYER,
+      contributor_id: BUYER,
+      contributor_name: 'Ada',
+      contributor_email: 'buyer@example.com',
+      amount_cents: 100_000,
+      fee_cents: 10_000,
+      // Progress and the host ledger use the same net figure.
+      net_cents: 100_000,
+      currency: 'NGN',
+    });
+
+    const ledger = state.inserts.find((i: Insert) => i.table === 'creator_ledger')?.row;
+    expect(ledger).toMatchObject({ creator_id: SELLER, amount_cents: 100_000, order_id: ORDER_ID });
+  });
+});
+
+describe('creator refund math', () => {
+  it('debits the exact remaining creator share on a full refund', async () => {
+    const { refundCreatorDebit } = await import('../api/_lib/payments.js');
+    // Creator keeps 90% (platform fee is 10%). Refunding everything remaining must not leave dust.
+    expect(refundCreatorDebit(899, 999, 999, 999)).toBe(899);
+    expect(refundCreatorDebit(899, 999, 999, 1000)).toBe(899);
+  });
+
+  it('debits the creator proportionally on a partial refund and rounds down', async () => {
+    const { refundCreatorDebit } = await import('../api/_lib/payments.js');
+    expect(refundCreatorDebit(900, 1000, 500, 1000)).toBe(450);
+    expect(refundCreatorDebit(333, 1000, 333, 1000)).toBe(110);
+    expect(refundCreatorDebit(1, 3, 1, 3)).toBe(0);
+  });
+
+  it('never debits more than the creator still has or less than zero', async () => {
+    const { refundCreatorDebit } = await import('../api/_lib/payments.js');
+    expect(refundCreatorDebit(900, 1000, 2000, 1000)).toBe(900);
+    expect(refundCreatorDebit(0, 1000, 500, 1000)).toBe(0);
+    expect(refundCreatorDebit(900, 0, 500, 1000)).toBe(0);
+    expect(refundCreatorDebit(900, 1000, 0, 1000)).toBe(0);
+  });
+
+  it('matches the client-side preview used by the refund dialog', async () => {
+    const { refundCreatorDebit } = await import('../api/_lib/payments.js');
+    const { refundCreatorShare } = await import('../src/lib/studio.js');
+    const cases: Array<[number, number, number, number]> = [
+      [900, 1000, 1000, 1000],
+      [900, 1000, 250, 1000],
+      [333, 1000, 333, 1000],
+      [1, 3, 1, 3],
+      [0, 1000, 500, 1000],
+    ];
+    for (const [creator, unit, amount, remaining] of cases) {
+      expect(refundCreatorShare(creator, unit, amount, remaining)).toBe(
+        refundCreatorDebit(creator, unit, amount, remaining),
+      );
+    }
   });
 });

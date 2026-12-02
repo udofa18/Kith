@@ -1,18 +1,32 @@
 import { auth } from '../firebase';
 import { supabase } from '../supabase';
 import { toMinorUnits } from './payments';
+import { fetchProductDetail, makeProductSlug, type ProductDetail } from './marketplace';
 
-export interface StoreProductInput {
+export interface ProductSaveInput {
+  id: string;
+  slug?: string;
   title: string;
-  description?: string;
+  tagline: string;
+  description: string;
   productType: string;
-  category?: string;
-  tags?: string[];
+  tags: string[];
+  /** Major units, exactly as typed by the seller. */
   price: number;
   currency: 'NGN' | 'USD';
-  previewImage?: string;
-  fileUrl?: string;
-  status?: 'draft' | 'published';
+  /** Who absorbs the platform fee: the seller's payout, or the buyer at checkout. */
+  feePayer: 'seller' | 'buyer';
+  /** Service pricing. Non-service listings save 'fixed' with no deposit or hour settings. */
+  pricingMode: 'fixed' | 'deposit' | 'hourly';
+  depositPercent: number | null;
+  depositAmountCents: number | null;
+  minHours: number | null;
+  coverUrl: string;
+  status: 'draft' | 'published' | 'paused' | 'archived';
+  visibility: 'public' | 'unlisted';
+  whatIncluded: string[];
+  license: string;
+  refundPolicy: string;
 }
 
 export interface LessonInput {
@@ -44,44 +58,92 @@ function storagePathFromUrl(url?: string): string | null {
 }
 
 /**
- * Mirrors a product into Supabase so checkout and purchases can use it.
- * Uses the Firestore document id as the shared id. RLS only lets the creator write their own rows.
+ * Saves the listing itself. Supabase is the only store for marketplace products now; Firestore is
+ * no longer written here. The returned slug is what the public page and share links use.
  */
-export async function syncProductToStore(productId: string, input: StoreProductInput): Promise<void> {
+export async function saveProductRecord(input: ProductSaveInput): Promise<{ id: string; slug: string }> {
   const user = auth.currentUser;
   if (!supabase || !user) throw new Error('Store is not available right now');
 
+  const slug = input.slug?.trim() || makeProductSlug(input.title, input.id);
+  const priceCents = input.price > 0 ? toMinorUnits(input.price, input.currency) : 0;
+
   const { error } = await supabase.from('products').upsert(
     {
-      id: productId,
+      id: input.id,
+      slug,
       creator_uid: user.uid,
       creator_name: user.displayName || 'Anonymous',
       title: input.title,
-      description: input.description ?? '',
+      tagline: input.tagline,
+      description: input.description,
       product_type: input.productType,
-      category: input.category ?? input.productType,
-      tags: input.tags ?? [],
-      price_cents: input.price > 0 ? toMinorUnits(input.price, input.currency) : 0,
+      category: input.productType,
+      tags: input.tags,
+      price_cents: priceCents,
       currency: input.currency,
-      cover_url: input.previewImage?.startsWith('https://') ? input.previewImage : null,
-      status: input.status ?? 'published',
+      fee_payer: input.feePayer,
+      pricing_mode: input.pricingMode,
+      deposit_percent: input.depositPercent,
+      deposit_amount_cents: input.depositAmountCents,
+      min_hours: input.minHours,
+      cover_url: input.coverUrl.startsWith('https://') ? input.coverUrl : null,
+      status: input.status,
+      visibility: input.visibility,
+      what_included: input.whatIncluded,
+      license: input.license.trim() || null,
+      refund_policy: input.refundPolicy.trim() || null,
+      updated_at: new Date().toISOString(),
     },
     { onConflict: 'id' },
   );
   if (error) throw new Error(error.message);
+  return { id: input.id, slug };
+}
 
-  const storagePath = storagePathFromUrl(input.fileUrl);
-  if (storagePath) {
-    const { error: deleteError } = await supabase.from('product_files').delete().eq('product_id', productId);
-    if (deleteError) throw new Error(deleteError.message);
-    const { error: fileError } = await supabase.from('product_files').insert({
-      product_id: productId,
-      storage_path: storagePath,
-      file_name: storagePath.split('/').pop()?.replace(/^\d+_/, '') || 'download',
-      position: 0,
-    });
-    if (fileError) throw new Error(fileError.message);
-  }
+/**
+ * Keeps the downloadable file in sync without deleting and re-inserting it on every save. A
+ * replaced file is swapped; an unchanged one is left alone so the row (and its id) stays stable.
+ */
+export async function syncProductFile(
+  productId: string,
+  file: { fileUrl: string; fileName?: string; mimeType?: string; sizeBytes?: number } | null,
+): Promise<void> {
+  if (!supabase) throw new Error('Store is not available right now');
+  const storagePath = storagePathFromUrl(file?.fileUrl);
+  if (!storagePath) return;
+
+  // storage_path is hidden from clients by column-level grants; owners read it
+  // through this RPC so the unchanged-file fast path still works.
+  const { data: existing, error: readError } = await supabase.rpc('get_product_file_meta', {
+    p_product_id: productId,
+  });
+  if (readError) throw new Error(readError.message);
+  const current = Array.isArray(existing) ? existing[0] : existing;
+  if (current?.storage_path === storagePath) return;
+
+  const { error: deleteError } = await supabase.from('product_files').delete().eq('product_id', productId);
+  if (deleteError) throw new Error(deleteError.message);
+
+  const fileName =
+    file?.fileName?.trim() ||
+    storagePath.split('/').pop()?.replace(/^\d+_/, '') ||
+    'download';
+
+  const { error } = await supabase.from('product_files').insert({
+    product_id: productId,
+    storage_path: storagePath,
+    file_name: fileName,
+    mime_type: file?.mimeType ?? null,
+    size_bytes: file?.sizeBytes ?? 0,
+    position: 0,
+  });
+  if (error) throw new Error(error.message);
+}
+
+/** Loads a listing for the editor, by slug or legacy id. */
+export async function loadProductForEdit(idOrSlug: string): Promise<ProductDetail | null> {
+  return fetchProductDetail(idOrSlug);
 }
 
 /**
@@ -120,14 +182,22 @@ export async function loadLessons(productId: string): Promise<Array<LessonInput 
   return (data ?? []) as Array<LessonInput & { id: string }>;
 }
 
-/** True when the signed-in creator can take payments. Paid products need this before publishing. */
-export async function hasPayoutAccount(): Promise<boolean> {
-  const user = auth.currentUser;
-  if (!supabase || !user) return false;
-  const { data, error } = await supabase
-    .from('creator_accounts')
-    .select('payouts_enabled')
-    .eq('user_id', user.uid)
-    .maybeSingle();
-  return !error && !!data?.payouts_enabled;
+export interface ProductFileMeta {
+  storage_path: string;
+  file_name: string;
+  mime_type: string | null;
+  size_bytes: number;
+}
+
+/** The first downloadable file, so the editor can show what buyers will get. */
+export async function loadProductFile(productId: string): Promise<ProductFileMeta | null> {
+  if (!supabase) return null;
+  // Owners read storage_path through an owner-only RPC; the table's column-level
+  // grants keep it hidden from buyers.
+  const { data, error } = await supabase.rpc('get_product_file_meta', {
+    p_product_id: productId,
+  });
+  if (error) return null;
+  const row = Array.isArray(data) ? data[0] : data;
+  return (row as ProductFileMeta | null) ?? null;
 }

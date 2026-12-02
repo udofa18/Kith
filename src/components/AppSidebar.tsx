@@ -19,6 +19,7 @@ import {
   ChevronRight,
   FileText,
   Globe,
+  Heart,
   HelpCircle,
   Home,
   Layout,
@@ -48,6 +49,8 @@ const TONES = {
   feed: '#ff6b4a',
   communities: '#82e6c8',
   marketplace: '#b69cff',
+  love: '#f3a6c9',
+  studio: '#ffb65c',
   bounties: '#ffb65c',
   articles: '#f3a6c9',
   events: '#ff9d7a',
@@ -201,10 +204,10 @@ function ProfilePopup({
 
   const menuItems = [
     {
-      to: '/dashboard',
+      to: '/studio',
       icon: Layout,
-      label: 'Dashboard',
-      hint: 'Your home base',
+      label: 'Creator studio',
+      hint: 'Listings, orders and payouts',
     },
     {
       to: '/settings',
@@ -750,6 +753,20 @@ export default function AppSidebar({ user }: { user: any }) {
               label="Marketplace"
               active={isActive('/app/marketplace')}
               tone={TONES.marketplace}
+            />
+            <NavItem
+              to="/love"
+              icon={Heart}
+              label="Send Love"
+              active={location.pathname.startsWith('/love')}
+              tone={TONES.love}
+            />
+            <NavItem
+              to="/studio"
+              icon={Layout}
+              label="Studio"
+              active={location.pathname.startsWith('/studio')}
+              tone={TONES.studio}
             />
             {canSeeChallenges(user) && (
               <NavItem

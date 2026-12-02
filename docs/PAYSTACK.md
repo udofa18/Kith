@@ -13,8 +13,8 @@ Supported order kinds: `product`, `event_ticket`, `event_boost`, `product_boost`
 - Buyer checkout offers Paystack for both NGN and USD; Stripe is shown as disabled/coming soon.
 - An explicit `provider: "stripe"` request returns a clear 400 instead of silently switching.
 - `PAYMENT_PROVIDER` is also redirected to Paystack if it is still set to `stripe`.
-- Payout onboarding and withdrawals are paused. Sellers do **not** need a payout account to sell;
-  their share is still credited to the existing creator ledger and shown in the Kith balance.
+- Creator payouts run on Paystack NGN transfers. Sellers add a bank account in `/studio/payouts`;
+  their share is credited to the creator ledger and can be withdrawn after the hold period.
 - The Stripe backend, adapters and webhooks remain in place so in-flight Stripe payments still
   fulfil and Stripe can be re-enabled by removing it from `COMING_SOON_PROVIDERS`.
 
@@ -23,8 +23,8 @@ Supported order kinds: `product`, `event_ticket`, `event_boost`, `product_boost`
 - **Collects** buyer payments into the platform's Paystack account using hosted redirect checkout.
 - **Verifies** every transaction server-side before an order is fulfilled.
 - **Feeds** the existing order, commission and creator-ledger code.
-- **Does not** create Paystack subaccounts or transfers. Withdrawals are paused while Stripe payouts
-  are coming soon; earnings accumulate on the platform ledger until a payout adapter is enabled.
+- **Pays out** creator earnings as NGN transfers to a saved bank account. A Paystack transfer
+  recipient is created from the resolved account name; subaccounts are not used.
 - Boost and promotion prices (`event_boost`, `product_boost`) are defined in USD on the server.
   They therefore require Stripe or a Paystack merchant account approved for USD; Kith never converts
   them to naira with a hard-coded rate.
@@ -159,35 +159,39 @@ Naira is the headline currency because Paystack is the active provider:
 - `GET /api/payments/balance` returns every currency in `balances` and picks the headline
   `currency` as NGN when it exists, then USD, then the first currency with a balance. The old
   hard-coded USD headline is gone.
-- `src/pages/Dashboard.tsx` totals one currency at a time from `creator_ledger` sale credits, so the
-  revenue stat and chart include **products, community memberships, event tickets and boosts**.
+- `src/pages/studio/StudioOverview.tsx` totals one currency at a time from the studio order data, so
+  the revenue stat and chart include **products, community memberships, event tickets and boosts**.
   Orders without `order_items` (memberships, tickets) used to be invisible to the product-only
   query. It uses NGN when the creator has any NGN sales and falls back to USD otherwise; naira and
   dollars are never silently added together. The revenue stat, chart subtitle, tooltip and axis all
   use the selected currency.
-- `src/pages/PayoutSettingsPage.tsx` is always naira-first. The available, on-hold and lifetime
+- `src/pages/studio/StudioPayouts.tsx` is always naira-first. The available, on-hold and lifetime
   cards read the NGN ledger row even when older USD earnings exist; any dollar balance stays under
   “Other balances” and is never added to the naira totals.
 - The dashboard **Billing** tab calls `GET /api/payments/community/billing` and lists each
   community membership (state, price, last payment, period end/next charge) plus every
   `community_membership` payment with a link to its receipt. `/billing` remains the full page for
   cancellation and printable receipts, and the settings billing section links to it.
-- New listings default to NGN in both the upload flow and the product editor. Sellers can still
-  switch a listing to USD explicitly; changing currency never converts the entered number.
+- New listings default to NGN in both the upload flow and the product editor. USD checkout is
+  paused, so a naira listing cannot switch to USD; an older dollar listing can be switched back to
+  naira. Changing currency never converts the entered number.
 
-## Payouts (paused)
+## Payouts
 
-Stripe Connect is still the only payout adapter, and its setup/withdrawal UI is marked coming soon.
-While payouts are paused:
+Creator withdrawals go through Paystack naira transfers:
 
-- `startConnectOnboarding` and `requestWithdrawal` return 503 with a clear explanation.
-- `getCreatorBalance` returns balances with `withdrawable: false` and `withdrawableCurrencies: []`.
-- Sellers can still publish and sell paid products. The seller share is credited to `creator_ledger`
-  with the normal 7-day hold, so it is ready when withdrawals open.
-- Existing Stripe-connected sellers cannot withdraw until payouts are re-enabled.
-
-To re-enable Stripe checkout and payouts, remove `'stripe'` from `COMING_SOON_PROVIDERS` in
-`api/_lib/paymentProviders.ts` and set `PAYOUTS_COMING_SOON = false` in `api/_lib/payments.ts`.
+- `POST /api/payments/payout-account` resolves the account number with Paystack (`/bank/resolve`),
+  creates a transfer recipient, and stores `provider = 'paystack'`,
+  `transfer_recipient_code`, `account_name` and `account_last4` on `creator_accounts`.
+- `POST /api/payments/withdraw` reserves the amount with the `request_creator_payout` RPC, then calls
+  `POST /transfer` with the payout UUID as the reference. The minimum NGN withdrawal is ₦1,000.
+- `GET /api/payments/balance` returns `payoutAccount.ready` only when a Paystack recipient exists, and
+  `withdrawableCurrencies` lists NGN.
+- Transfers in `pending`/`otp` stay reserved. `transfer.success` settles the payout;
+  `transfer.failed`/`transfer.reversed` release it back to the creator balance.
+- `/api/payments/banks` returns only active, transfer-capable NGN institutions.
+- Set `PAYOUTS_COMING_SOON=true` to pause new withdrawals without hiding balances, history or payout
+  setup. It is off by default, so payouts are live wherever the Paystack secret key is configured.
 
 ## Webhooks
 
@@ -222,8 +226,9 @@ Handler behaviour:
   identifier prefers the transaction/invoice/subscription/plan id, then the reference, and finally a
   hash of the raw body, so retries dedupe instead of overwriting unrelated events.
 - `charge.success` fulfils orders. Subscription events drive community memberships (see the table
-  above). Other events (`refund.*`, `transfer.*`, etc.) are stored for audit but do not change order
-  state yet.
+  above). `refund.processed` settles a creator refund, `refund.failed` releases the reserved creator
+  share and restores the buyer's entitlement, and `transfer.success`/`transfer.failed`/
+  `transfer.reversed` settle or reverse a payout. Unknown events are stored for audit only.
 - Fulfilment is idempotent. Repeated, delayed and out-of-order events are safe:
   - a paid order is never granted twice (unique indexes and existence checks)
   - a later failure event cannot downgrade a paid order
@@ -247,6 +252,11 @@ include `community_membership` and creates:
 
 The second migration is required before enabling a monthly fee. Without it, monthly checkout fails
 when it tries to save the plan; one-time and XP fees are unaffected.
+
+Creator Studio reads and payouts also require `20261123000000_marketplace_phase0.sql` (creator
+order/item read policies and product ownership) and `20261127000000_creator_studio.sql`
+(`creator_storefronts`, `order_refunds`, the refund RPCs and
+`creator_accounts.transfer_recipient_code`). Apply both before opening `/studio/payouts`.
 
 Deploy order: apply both migrations before or together with the code. If the code goes out first, the
 webhook audit write falls back to the original `id/provider/type` row instead of failing, so Stripe
@@ -284,8 +294,8 @@ Run `npm run lint` (TypeScript) after changes.
 
 ## Not implemented yet
 
-- Paystack refunds and disputes (events are recorded for future work).
-- Paystack transfers/payouts and subaccounts. Withdrawals remain Stripe Connect only.
+- Paystack disputes. `charge.dispute.*` events are stored for audit but do not change order state.
+- Paystack subaccounts. Payouts use transfer recipients instead.
 - Paystack inline JS. Checkout uses the hosted redirect flow.
 - Refund/credit handling when a community subscription is cancelled mid-period. Cancelling (on leave)
   stops future charges; admins removing a member should ask them to leave first so billing stops.

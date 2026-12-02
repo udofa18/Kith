@@ -16,6 +16,7 @@ import {
 import PageHero from '../components/ui/PageHero';
 import { Badge } from '../components/ui/Badge';
 import PublicCta from '../components/public/PublicCta';
+import MarketplaceBrowser from '../components/marketplace/MarketplaceBrowser';
 import { useCurrentUser } from '../contexts/CurrentUserContext';
 
 const CATEGORIES = [
@@ -110,10 +111,10 @@ export default function PublicMarketplacePage() {
               />
             </Link>
             <Link
-              to="/communities"
+              to={user ? '/studio/products/new' : '/login?mode=signup'}
               className="inline-flex items-center gap-1.5 rounded-full border border-[#ffffff1c] px-4 py-2.5 text-[12px] font-semibold text-[#f7f2e8]/75 transition-colors hover:border-[#ffffff3d] hover:text-[#f7f2e8]"
             >
-              Meet the makers <ArrowRight size={14} />
+              Sell your work <ArrowRight size={14} />
             </Link>
           </>
         }
@@ -150,6 +151,26 @@ export default function PublicMarketplacePage() {
           </div>
         }
       />
+
+      <section className="border-t border-[#ffffff0f]">
+        <div className="mx-auto flex max-w-[1240px] flex-wrap items-end justify-between gap-4 px-5 pt-14 md:px-8 md:pt-16">
+          <div>
+            <p className="flex items-center gap-2.5 text-[11px] font-semibold uppercase tracking-[0.28em] text-[#ffb65c]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#ff6b4a]" /> Fresh in the market
+            </p>
+            <h2 className="mt-4 font-display text-3xl font-semibold leading-[1] tracking-[-0.05em] sm:text-4xl">
+              Browse what creators <span className="landing-serif text-[#f7f2e8]/45">are selling now.</span>
+            </h2>
+          </div>
+          <Link
+            to={user ? '/app/marketplace' : '/login?mode=signup'}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#ffffff1c] px-4 py-2.5 text-[12px] font-semibold text-[#f7f2e8]/75 transition-colors hover:border-[#ffffff3d] hover:text-[#f7f2e8]"
+          >
+            {user ? 'Open the full market' : 'Join to buy'} <ArrowUpRight size={14} />
+          </Link>
+        </div>
+        <MarketplaceBrowser className="pt-8" />
+      </section>
 
       <section className="mx-auto max-w-[1240px] px-5 pt-16 md:px-8 md:pt-20">
         <div className="max-w-2xl">

@@ -8,6 +8,8 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from '../../lib/storage';
 import { auth, db } from '../../firebase';
+import { fetchCreatorProductCount, fetchCreatorProducts, fetchProductsByIds } from '../../lib/marketplace';
+import { fetchStorefrontByHandle } from '../../lib/studio';
 
 export interface Profile {
   id: string;
@@ -44,6 +46,15 @@ export async function resolveProfile(idOrUsername: string): Promise<Profile | nu
   const byId = await getDoc(doc(db, 'users', idOrUsername));
   if (byId.exists()) return { id: byId.id, data: byId.data() };
   const handle = idOrUsername.replace(/^@/, '');
+
+  // Studio handles are the canonical shop URL. They are stored in Supabase separately from the
+  // Firestore profile username, so check them before the legacy username scan.
+  const storefront = await fetchStorefrontByHandle(handle).catch(() => null);
+  if (storefront) {
+    const byStorefront = await getDoc(doc(db, 'users', storefront.user_id));
+    if (byStorefront.exists()) return { id: byStorefront.id, data: byStorefront.data() };
+  }
+
   for (const name of new Set([handle, handle.toLowerCase()])) {
     const snap = await getDocs(query(collection(db, 'users'), where('username', '==', name), limit(1)));
     if (!snap.empty) return { id: snap.docs[0].id, data: snap.docs[0].data() };
@@ -170,14 +181,12 @@ export async function fetchProfileReplies(userId: string): Promise<Reply[]> {
 
 export type SectionKey = 'articles' | 'products' | 'events' | 'communities';
 
-const sectionQuery = (key: SectionKey, userId: string, isMe: boolean) => {
+const sectionQuery = (key: Exclude<SectionKey, 'products'>, userId: string, isMe: boolean) => {
   switch (key) {
     case 'articles':
       return isMe
         ? query(collection(db, 'articles'), where('authorUid', '==', userId), orderBy('createdAt', 'desc'))
         : query(collection(db, 'articles'), where('authorUid', '==', userId), where('status', '==', 'published'), orderBy('createdAt', 'desc'));
-    case 'products':
-      return query(collection(db, 'products'), where('creatorUid', '==', userId), orderBy('createdAt', 'desc'));
     case 'events':
       return query(collection(db, 'events'), where('hostId', '==', userId));
     case 'communities':
@@ -187,12 +196,19 @@ const sectionQuery = (key: SectionKey, userId: string, isMe: boolean) => {
 
 /** How many of each kind of content the user has, so empty tabs can be hidden. */
 export async function fetchSectionCounts(userId: string, isMe: boolean): Promise<Record<SectionKey, number>> {
-  const keys: SectionKey[] = ['articles', 'products', 'events', 'communities'];
-  const values = await Promise.all(keys.map(k => count(sectionQuery(k, userId, isMe))));
-  return Object.fromEntries(keys.map((k, i) => [k, values[i]])) as Record<SectionKey, number>;
+  const [articles, products, events, communities] = await Promise.all([
+    count(sectionQuery('articles', userId, isMe)),
+    fetchCreatorProductCount(userId, isMe),
+    count(sectionQuery('events', userId, isMe)),
+    count(sectionQuery('communities', userId, isMe)),
+  ]);
+  return { articles, products, events, communities };
 }
 
 export async function fetchSection(key: SectionKey, userId: string, isMe: boolean): Promise<any[]> {
+  // Products live in Supabase, which is the single source for listings.
+  if (key === 'products') return fetchCreatorProducts(userId, isMe);
+
   const snap = await getDocs(sectionQuery(key, userId, isMe));
   if (key !== 'communities') return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
@@ -231,22 +247,25 @@ export async function fetchSection(key: SectionKey, userId: string, isMe: boolea
   return communities.filter(Boolean);
 }
 
-/** Your saved posts, products and articles. */
+/** Your saved posts, products and articles. Products resolve from Supabase. */
 export async function fetchBookmarks(userId: string): Promise<any[]> {
   const [general, articles] = await Promise.all([
     getDocs(query(collection(db, 'users', userId, 'bookmarks'), orderBy('bookmarkedAt', 'desc'), limit(40))),
     getDocs(query(collection(db, 'users', userId, 'bookmarkedArticles'), orderBy('bookmarkedAt', 'desc'), limit(40))),
   ]);
-  const resolve = async (id: string, sources: [string, string][]) => {
-    for (const [path, type] of sources) {
-      const d = await getDoc(doc(db, path, id)).catch(() => null);
-      if (d?.exists()) return { id: d.id, ...d.data(), bookmarkType: type };
-    }
-    return null;
-  };
+  const productRows = await fetchProductsByIds(general.docs.map(d => d.id));
+  const products = new Map(productRows.map(p => [p.id, p]));
   const items = await Promise.all([
-    ...general.docs.map(d => resolve(d.id, [['posts', 'post'], ['products', 'product']])),
-    ...articles.docs.map(d => resolve(d.id, [['articles', 'article']])),
+    ...general.docs.map(async d => {
+      const post = await getDoc(doc(db, 'posts', d.id)).catch(() => null);
+      if (post?.exists()) return { id: post.id, ...post.data(), bookmarkType: 'post' };
+      const product = products.get(d.id);
+      return product ? { ...product, bookmarkType: 'product' } : null;
+    }),
+    ...articles.docs.map(async d => {
+      const article = await getDoc(doc(db, 'articles', d.id)).catch(() => null);
+      return article?.exists() ? { id: article.id, ...article.data(), bookmarkType: 'article' } : null;
+    }),
   ]);
   return items.filter(Boolean);
 }

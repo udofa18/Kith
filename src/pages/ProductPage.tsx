@@ -2,21 +2,38 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { onAuthStateChanged } from 'firebase/auth';
 import { toast } from 'react-hot-toast';
-import { AlertTriangle, ArrowLeft, Check, Download, Edit3, Lock, PlayCircle, Star } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowUpRight,
+  Check,
+  Download,
+  Edit3,
+  FileCheck2,
+  Lock,
+  PlayCircle,
+  ShieldCheck,
+  Star,
+  Store,
+} from 'lucide-react';
 import { auth } from '../firebase';
 import { supabase } from '../supabase';
 import { Badge, Button, Card, EmptyState, Skeleton, Textarea } from '../components/ui';
 import BuyButton from '../components/marketplace/BuyButton';
 import MarketCard, { initialsOf, typeLabel } from '../components/marketplace/MarketCard';
-import { MarketProduct, ratingOf } from '../lib/marketplace';
+import {
+  fetchProductDetail,
+  MARKET_COLUMNS,
+  type MarketProduct,
+  type ProductDetail,
+  buyerPriceCents,
+  buyerHourlyCents,
+  pricingModeOf,
+  sellerDueCents,
+  ratingOf,
+} from '../lib/marketplace';
 import { downloadProduct, formatPrice } from '../lib/payments';
 import { cn } from '../lib/cn';
-
-interface ProductDetail extends MarketProduct {
-  description: string | null;
-  tags: string[] | null;
-  status: string;
-}
 
 interface Lesson {
   id: string;
@@ -52,7 +69,6 @@ export default function ProductPage() {
 
   const [uid, setUid] = useState<string | null>(auth.currentUser?.uid ?? null);
   const [product, setProduct] = useState<ProductDetail | null>(null);
-  const [creatorName, setCreatorName] = useState<string | null>(null);
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [related, setRelated] = useState<MarketProduct[]>([]);
@@ -60,6 +76,8 @@ export default function ProductPage() {
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState(false);
   const [downloading, setDownloading] = useState(false);
+
+  const wantsPreview = searchParams.get('preview') === '1';
 
   useEffect(() => onAuthStateChanged(auth, user => setUid(user?.uid ?? null)), []);
 
@@ -75,42 +93,45 @@ export default function ProductPage() {
     setLoading(true);
     setMissing(false);
 
-    const { data, error } = await supabase
-      .from('products')
-      .select('id, title, description, tags, product_type, cover_url, creator_uid, creator_name, price_cents, currency, sales_count, rating_avg, rating_count, created_at, status')
-      .eq('id', id)
-      .maybeSingle();
-
-    if (error || !data || (data.status !== 'published' && data.creator_uid !== uid)) {
+    const data = await fetchProductDetail(id);
+    if (!data || (data.status !== 'published' && data.creator_uid !== uid)) {
       setMissing(true);
       setLoading(false);
       return;
     }
-    setProduct(data as ProductDetail);
-    setCreatorName(data.creator_name);
+    setProduct(data);
 
     const [lessonRes, reviewRes, relatedRes, purchaseRes] = await Promise.all([
       supabase
         .from('product_lessons')
         .select('id, section_title, title, duration_seconds, is_preview, content, position')
-        .eq('product_id', id)
+        .eq('product_id', data.id)
         .order('position', { ascending: true }),
       supabase
         .from('product_reviews')
         .select('id, rating, body, created_at, user_id, users(display_name, photo_url)')
-        .eq('product_id', id)
+        .eq('product_id', data.id)
         .order('created_at', { ascending: false })
         .limit(20),
-      supabase
-        .from('products')
-        .select('id, title, product_type, cover_url, creator_name, creator_uid, price_cents, currency, sales_count, rating_avg, rating_count, created_at')
-        .eq('status', 'published')
-        .eq('product_type', data.product_type)
-        .neq('id', id)
-        .order('sales_count', { ascending: false })
-        .limit(4),
+      data.product_type
+        ? supabase
+            .from('products')
+            .select(MARKET_COLUMNS)
+            .eq('status', 'published')
+            .eq('visibility', 'public')
+            .eq('product_type', data.product_type)
+            .neq('id', data.id)
+            .order('sales_count', { ascending: false })
+            .limit(4)
+        : Promise.resolve({ data: [] }),
       uid
-        ? supabase.from('purchases').select('id').eq('product_id', id).eq('status', 'completed').maybeSingle()
+        ? supabase
+            .from('purchases')
+            .select('id')
+            .eq('product_id', data.id)
+            .eq('buyer_id', uid)
+            .eq('status', 'completed')
+            .maybeSingle()
         : Promise.resolve({ data: null }),
     ]);
 
@@ -129,6 +150,22 @@ export default function ProductPage() {
   const canDownload = isOwner || owned;
   const rating = product ? ratingOf(product) : null;
   const isFree = product?.price_cents === 0;
+  const isService = product?.product_type === 'service';
+  // The buyer always sees the total charged by checkout, not the seller's list price.
+  const buyerPrice = product ? buyerPriceCents(product) : 0;
+  const pricingMode = product ? pricingModeOf(product) : 'fixed';
+  const hourlyBuyer = product ? buyerHourlyCents(product) : 0;
+  const minHours = Math.max(1, Math.round(Number(product?.min_hours) || 1));
+  const buyerFee = product && product.fee_payer === 'buyer' ? buyerPrice - sellerDueCents(product) : 0;
+  const priceHeading = isService
+    ? pricingMode === 'deposit'
+      ? 'Deposit due now'
+      : pricingMode === 'hourly'
+        ? 'Hourly rate'
+        : 'Booking'
+    : 'Price';
+  const priceAmount = pricingMode === 'hourly' ? hourlyBuyer : buyerPrice;
+  const previewMode = wantsPreview && isOwner && product?.status !== 'published';
 
   if (loading) {
     return (
@@ -174,22 +211,45 @@ export default function ProductPage() {
     }
   };
 
+  const whatIncluded = Array.isArray(product.what_included) ? product.what_included.filter(Boolean) : [];
+
+  // A shared link opened in a fresh tab has no history, so fall back to the market.
+  const goBack = () => {
+    if ((window.history.state?.idx ?? 0) > 0) navigate(-1);
+    else navigate(marketHref);
+  };
+
   return (
     <div className="h-full w-full overflow-y-auto custom-scrollbar text-foreground">
       <div className="mx-auto max-w-[1200px] px-6 pb-20 pt-6">
         <button
           type="button"
-          onClick={() => navigate(-1)}
+          onClick={goBack}
           className="mb-6 inline-flex items-center gap-2 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground"
         >
           <ArrowLeft size={16} /> Back
         </button>
 
+        {previewMode && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-card border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
+            <span className="flex items-center gap-2">
+              <ShieldCheck size={16} className="text-warning" />
+              <span className="font-semibold">Draft preview</span>
+              <span className="text-muted-foreground">
+                Only you can see this page until you publish.
+              </span>
+            </span>
+            <Link to={`/edit/${product.id}`} className="font-semibold text-primary hover:underline">
+              Back to editor
+            </Link>
+          </div>
+        )}
+
         <div className="grid gap-10 lg:grid-cols-12">
           <main className="min-w-0 space-y-10 lg:col-span-8">
             <div className="overflow-hidden rounded-card border border-border bg-muted">
               {product.cover_url ? (
-                <img src={product.cover_url} alt="" className="aspect-[16/9] w-full object-cover" />
+                <img src={product.cover_url} alt={product.title} className="aspect-[16/9] w-full object-cover" />
               ) : (
                 <div className="grid aspect-[16/9] w-full place-items-center bg-[linear-gradient(135deg,var(--ds-brand-coral),var(--ds-brand-lilac))]">
                   <Badge variant="neutral" className="bg-black/30 text-white">
@@ -202,16 +262,26 @@ export default function ProductPage() {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="primary">{typeLabel(product.product_type)}</Badge>
+                {product.status === 'draft' && <Badge variant="warning">Draft</Badge>}
+                {product.visibility === 'unlisted' && <Badge variant="neutral">Unlisted</Badge>}
                 {owned && <Badge variant="success">In your library</Badge>}
                 {isOwner && <Badge variant="info">Your product</Badge>}
               </div>
-              <h1 className="font-display text-3xl font-extrabold tracking-tight md:text-4xl">{product.title}</h1>
+              <h1 className="font-display text-3xl font-extrabold tracking-tight md:text-4xl">
+                {product.title}
+              </h1>
+              {product.tagline && (
+                <p className="text-lg leading-relaxed text-muted-foreground">{product.tagline}</p>
+              )}
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-muted-foreground">
-                <Link to={`/creators/${product.creator_uid}`} className="flex items-center gap-2 font-semibold text-foreground hover:underline">
+                <Link
+                  to={`/creators/${product.creator_uid}`}
+                  className="flex items-center gap-2 font-semibold text-foreground hover:underline"
+                >
                   <span className="grid h-7 w-7 place-items-center rounded-full bg-primary/15 text-[10px] font-bold text-primary">
-                    {initialsOf(creatorName)}
+                    {initialsOf(product.creator_name)}
                   </span>
-                  {creatorName || 'Creator'}
+                  {product.creator_name || 'Creator'}
                 </Link>
                 {rating !== null && (
                   <span className="flex items-center gap-1.5">
@@ -222,17 +292,70 @@ export default function ProductPage() {
                 )}
                 {product.sales_count > 0 && <span>{product.sales_count} sold</span>}
               </div>
+              {Array.isArray(product.tags) && product.tags.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {product.tags.slice(0, 8).map(tag => (
+                    <span
+                      key={tag}
+                      className="rounded-full border border-border px-2.5 py-1 text-xs text-muted-foreground"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             {product.description && (
               <section className="space-y-3">
                 <h2 className="text-lg font-bold">About this product</h2>
-                <p className="whitespace-pre-line text-[15px] leading-relaxed text-muted-foreground">{product.description}</p>
+                <p className="whitespace-pre-line text-[15px] leading-relaxed text-muted-foreground">
+                  {product.description}
+                </p>
+              </section>
+            )}
+
+            {whatIncluded.length > 0 && (
+              <section className="space-y-3">
+                <h2 className="text-lg font-bold">What&apos;s included</h2>
+                <ul className="grid gap-2.5 sm:grid-cols-2">
+                  {whatIncluded.map((item, index) => (
+                    <li key={`${item}-${index}`} className="flex items-start gap-2.5 text-sm">
+                      <Check size={16} className="mt-0.5 shrink-0 text-success" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
               </section>
             )}
 
             {(product.product_type === 'course' || lessons.length > 0) && (
               <CurriculumSection lessons={lessons} canWatchAll={canDownload} />
+            )}
+
+            {(product.license || product.refund_policy) && (
+              <section className="grid gap-4 sm:grid-cols-2">
+                {product.license && (
+                  <Card variant="outline" className="space-y-2 p-5">
+                    <h2 className="flex items-center gap-2 text-sm font-bold">
+                      <FileCheck2 size={16} className="text-primary" /> License
+                    </h2>
+                    <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+                      {product.license}
+                    </p>
+                  </Card>
+                )}
+                {product.refund_policy && (
+                  <Card variant="outline" className="space-y-2 p-5">
+                    <h2 className="flex items-center gap-2 text-sm font-bold">
+                      <ShieldCheck size={16} className="text-primary" /> Refunds
+                    </h2>
+                    <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+                      {product.refund_policy}
+                    </p>
+                  </Card>
+                )}
+              </section>
             )}
 
             <ReviewsSection
@@ -260,38 +383,128 @@ export default function ProductPage() {
               <Card variant="elevated" className="space-y-6 p-6">
                 <div className="flex items-end justify-between gap-3">
                   <div>
-                    <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">Price</p>
-                    <p className={cn('text-3xl font-extrabold', isFree ? 'text-success' : 'text-foreground')}>
-                      {isFree ? 'Free' : formatPrice(product.price_cents, product.currency)}
+                    <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+                      {priceHeading}
                     </p>
+                    <p className={cn('text-3xl font-extrabold', isFree ? 'text-success' : 'text-foreground')}>
+                      {isFree ? 'Free' : formatPrice(priceAmount, product.currency)}
+                      {!isFree && pricingMode === 'hourly' && (
+                        <span className="ml-1 text-base font-semibold text-muted-foreground">/hr</span>
+                      )}
+                    </p>
+                    {!isFree && pricingMode === 'hourly' && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Minimum {minHours} {minHours === 1 ? 'hour' : 'hours'} ·{' '}
+                        {formatPrice(buyerPrice, product.currency)} due now
+                        {buyerFee > 0 ? ` (includes ${formatPrice(buyerFee, product.currency)} fee)` : ''}
+                      </p>
+                    )}
+                    {!isFree && pricingMode === 'deposit' && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Scope total {formatPrice(product.price_cents, product.currency)} · balance invoiced on delivery
+                      </p>
+                    )}
+                    {!isFree && pricingMode !== 'hourly' && buyerFee > 0 && (
+                      <p className="mt-1 text-xs text-faint">
+                        Includes {formatPrice(buyerFee, product.currency)} platform fee
+                      </p>
+                    )}
+                    {!isFree && product.currency === 'NGN' && (
+                      <p className="mt-1 text-xs text-faint">Charged in naira</p>
+                    )}
                   </div>
                 </div>
 
                 {canDownload ? (
                   <div className="space-y-3">
-                    <Button fullWidth size="lg" onClick={handleDownload} loading={downloading} leftIcon={<Download size={18} />}>
-                      Download
-                    </Button>
-                    <Link to="/library" className="block text-center text-sm font-semibold text-primary hover:underline">
+                    {isService ? (
+                      <p className="rounded-control bg-success/10 px-4 py-3 text-sm text-success">
+                        {isOwner ? 'This is your service listing.' : 'You have booked this service.'}
+                      </p>
+                    ) : (
+                      <Button
+                        fullWidth
+                        size="lg"
+                        onClick={handleDownload}
+                        loading={downloading}
+                        leftIcon={<Download size={18} />}
+                      >
+                        Download
+                      </Button>
+                    )}
+                    <Link
+                      to="/library"
+                      className="block text-center text-sm font-semibold text-primary hover:underline"
+                    >
                       Go to your library
                     </Link>
                   </div>
                 ) : uid ? (
-                  <BuyButton kind="product" targetId={product.id} label={isFree ? 'Get for free' : 'Buy now'} />
+                  <BuyButton
+                    kind="product"
+                    targetId={product.id}
+                    label={
+                      isService
+                        ? pricingMode === 'deposit'
+                          ? 'Pay deposit'
+                          : 'Book this service'
+                        : isFree
+                          ? 'Get for free'
+                          : 'Buy now'
+                    }
+                  />
                 ) : (
                   <Link
                     to="/login"
                     className="block rounded-full bg-primary px-6 py-3 text-center text-sm font-semibold text-primary-foreground shadow-glow-primary"
                   >
-                    Sign in to {isFree ? 'get it' : 'buy'}
+                    Sign in to {isService ? (pricingMode === 'deposit' ? 'pay the deposit' : 'book it') : isFree ? 'get it' : 'buy'}
                   </Link>
                 )}
 
                 <ul className="space-y-3 border-t border-border pt-5 text-sm text-muted-foreground">
-                  <Perk>Instant access after payment</Perk>
-                  <Perk>Secure checkout with Paystack</Perk>
-                  <Perk>Download any time from your library</Perk>
+                  {isService ? (
+                    <>
+                      {pricingMode === 'deposit' ? (
+                        <Perk>Deposit now, balance invoiced on delivery</Perk>
+                      ) : pricingMode === 'hourly' ? (
+                        <Perk>Minimum {minHours} {minHours === 1 ? 'hour' : 'hours'} billed now</Perk>
+                      ) : (
+                        <Perk>Scope agreed after checkout</Perk>
+                      )}
+                      <Perk>Secure checkout with Paystack</Perk>
+                      <Perk>Message the creator any time</Perk>
+                    </>
+                  ) : (
+                    <>
+                      <Perk>Instant access after payment</Perk>
+                      <Perk>Secure checkout with Paystack</Perk>
+                      <Perk>Download any time from your library</Perk>
+                    </>
+                  )}
                 </ul>
+              </Card>
+
+              <Card variant="outline" className="space-y-4 p-5">
+                <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+                  Sold by
+                </p>
+                <div className="flex items-center gap-3">
+                  <span className="grid h-11 w-11 place-items-center rounded-full bg-primary/15 text-sm font-bold text-primary">
+                    {initialsOf(product.creator_name)}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold">{product.creator_name || 'Creator'}</p>
+                    <p className="text-xs text-muted-foreground">Creator on Kith</p>
+                  </div>
+                </div>
+                <Link
+                  to={`/creators/${product.creator_uid}/shop`}
+                  className="flex items-center justify-center gap-2 rounded-full border border-border-strong px-5 py-2.5 text-sm font-semibold transition-colors hover:bg-muted"
+                >
+                  <Store size={16} /> Visit storefront
+                  <ArrowUpRight size={14} className="text-muted-foreground" />
+                </Link>
               </Card>
 
               {isOwner && (
@@ -353,7 +566,10 @@ function CurriculumSection({ lessons, canWatchAll }: { lessons: Lesson[]; canWat
                   <button
                     type="button"
                     onClick={() => l.is_preview && l.content && setOpenPreview(open ? null : l.id)}
-                    className={cn('flex w-full items-center gap-3 text-left', l.is_preview && l.content ? 'cursor-pointer' : 'cursor-default')}
+                    className={cn(
+                      'flex w-full items-center gap-3 text-left',
+                      l.is_preview && l.content ? 'cursor-pointer' : 'cursor-default',
+                    )}
                   >
                     {l.is_preview ? (
                       <PlayCircle size={18} className="shrink-0 text-primary" />
@@ -399,16 +615,22 @@ function ReviewsSection({
   canReview: boolean;
   onSaved: () => void;
 }) {
-  const [rating, setRating] = useState(0);
-  const [body, setBody] = useState('');
-  const [saving, setSaving] = useState(false);
   const mine = reviews.find(r => r.user_id === uid);
+  const [rating, setRating] = useState(mine?.rating ?? 0);
+  const [body, setBody] = useState(mine?.body ?? '');
+  const [saving, setSaving] = useState(false);
 
   const submit = async () => {
     if (!supabase || !uid || rating < 1) return;
     setSaving(true);
     const { error } = await supabase.from('product_reviews').upsert(
-      { product_id: productId, user_id: uid, rating, body: body.trim() || null, updated_at: new Date().toISOString() },
+      {
+        product_id: productId,
+        user_id: uid,
+        rating,
+        body: body.trim() || null,
+        updated_at: new Date().toISOString(),
+      },
       { onConflict: 'product_id,user_id' },
     );
     setSaving(false);
@@ -455,7 +677,9 @@ function ReviewsSection({
       )}
 
       {reviews.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No reviews yet. Reviews come from people who bought the product.</p>
+        <p className="text-sm text-muted-foreground">
+          No reviews yet. Reviews come from people who bought the product.
+        </p>
       ) : (
         <ul className="space-y-4">
           {reviews.map(r => (
@@ -473,7 +697,9 @@ function ReviewsSection({
                   ))}
                 </div>
               </div>
-              {r.body && <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">{r.body}</p>}
+              {r.body && (
+                <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">{r.body}</p>
+              )}
               <p className="text-xs text-faint">{new Date(r.created_at).toLocaleDateString()}</p>
             </li>
           ))}

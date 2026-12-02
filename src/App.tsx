@@ -27,11 +27,10 @@ import PublicJournalPage from './pages/PublicJournalPage';
 import MarketplacePage from './pages/MarketplacePage';
 import ProductPage from './pages/ProductPage';
 import CreatorProfile from './pages/CreatorProfile';
+import CreatorShop from './pages/CreatorShop';
 import ProductEditor from './pages/ProductEditor';
 import Onboarding from './pages/Onboarding';
-import Dashboard from './pages/Dashboard';
 import LibraryPage from './pages/LibraryPage';
-import PayoutSettingsPage from './pages/PayoutSettingsPage';
 import BillingPage from './pages/BillingPage';
 import SocialFeed from './pages/SocialFeed';
 import PostDetails from './pages/PostDetails';
@@ -50,6 +49,16 @@ import ArticleView from './pages/ArticleView';
 import ArticlesPage from './pages/ArticlesPage';
 import AdminPage from './pages/AdminPage';
 import DesignSystemPage from './pages/DesignSystemPage';
+import StudioLayout from './pages/studio/StudioLayout';
+import StudioOverview from './pages/studio/StudioOverview';
+import StudioProducts from './pages/studio/StudioProducts';
+import StudioOrders from './pages/studio/StudioOrders';
+import StudioCustomers from './pages/studio/StudioCustomers';
+import StudioPayouts from './pages/studio/StudioPayouts';
+import StudioSettings from './pages/studio/StudioSettings';
+import LovePagesPage from './pages/love/LovePagesPage';
+import LovePageEditor from './pages/love/LovePageEditor';
+import LovePageView from './pages/love/LovePageView';
 
 // Components
 import AppSidebar from './components/AppSidebar';
@@ -80,6 +89,12 @@ function JoinRedirect() {
 function ProductRedirect() {
   const { id } = useParams();
   return <Navigate to={`/products/${id}`} replace />;
+}
+
+/** Old `/edit/:id` links open the listing in the studio editor. */
+function LegacyEditRedirect() {
+  const { id = '' } = useParams();
+  return <Navigate to={`/studio/products/${id}/edit`} replace />;
 }
 
 function RequireAuth({ user, children }: { user: any, children: ReactElement }) {
@@ -145,6 +160,8 @@ function AppRoutes({ user, onboardingRequired }: { user: any, onboardingRequired
       <Route path="/products/:id" element={<ProductPage />} />
       <Route path="/components/:id" element={<ProductRedirect />} />
       <Route path="/creators/:id" element={<CreatorProfile />} />
+      <Route path="/creators/:id/shop" element={<CreatorShop />} />
+      <Route path="/love/:id" element={<LovePageView />} />
       <Route path="/success" element={<Navigate to="/library" replace />} />
       <Route path="/feed" element={priv(<SocialFeed />)} />
       <Route path="/post/:id" element={priv(<PostDetails />)} />
@@ -173,11 +190,24 @@ function AppRoutes({ user, onboardingRequired }: { user: any, onboardingRequired
       <Route path="/events/:eventId/live" element={priv(<LiveSession />)} />
       <Route path="/write" element={priv(<ArticleWrite />)} />
       <Route path="/write/:articleId" element={priv(<ArticleWrite />)} />
-      <Route path="/upload" element={priv(<ProductEditor />)} />
-      <Route path="/edit/:id" element={priv(<ProductEditor />)} />
-      <Route path="/dashboard" element={priv(<Dashboard />)} />
+      <Route path="/upload" element={<Navigate to="/studio/products/new" replace />} />
+      <Route path="/edit/:id" element={<LegacyEditRedirect />} />
+      <Route path="/studio/products/new" element={priv(<ProductEditor />)} />
+      <Route path="/studio/products/:id/edit" element={priv(<ProductEditor />)} />
+      <Route path="/love" element={priv(<LovePagesPage />)} />
+      <Route path="/love/new" element={priv(<LovePageEditor />)} />
+      <Route path="/love/:id/edit" element={priv(<LovePageEditor />)} />
+      <Route path="/studio" element={priv(<StudioLayout />)}>
+        <Route index element={<StudioOverview />} />
+        <Route path="products" element={<StudioProducts />} />
+        <Route path="orders" element={<StudioOrders />} />
+        <Route path="customers" element={<StudioCustomers />} />
+        <Route path="payouts" element={<StudioPayouts />} />
+        <Route path="settings" element={<StudioSettings />} />
+      </Route>
+      <Route path="/dashboard" element={<Navigate to="/studio" replace />} />
       <Route path="/library" element={priv(<LibraryPage />)} />
-      <Route path="/payouts" element={priv(<PayoutSettingsPage />)} />
+      <Route path="/payouts" element={<Navigate to="/studio/payouts" replace />} />
       <Route path="/billing" element={priv(<BillingPage />)} />
       <Route path="/settings" element={priv(<SettingsPage />)} />
       <Route path="/admin" element={priv(isAdmin ? <AdminPage user={user} /> : <Navigate to="/feed" replace />)} />
@@ -213,14 +243,25 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
     '/journal',
   ]);
   const isPublicChrome = publicChromePaths.has(location.pathname);
+  // A shared Send Love page is public, but the owner's hub and editor stay inside the app. The
+  // lookahead excludes `/love/new`, and the editor's extra `/edit` segment never matches.
+  const isPublicLovePage =
+    /^\/love\/[^/]+\/?$/.test(location.pathname) && location.pathname.replace(/\/+$/, '') !== '/love/new';
   const isPublicSurface =
     isPublicChrome ||
+    isPublicLovePage ||
     ['/events/', '/products/', '/article/', '/creators/'].some((prefix) =>
       location.pathname.startsWith(prefix),
     );
+  const isCreatorSurface = location.pathname.startsWith('/creators/');
 
-  // The app sidebar belongs to the signed-in product, never to discovery.
-  const showSidebar = !isPublicSurface && !isLoginPage && !isOnboardingPage && !isLivePage;
+  // The app sidebar belongs to the signed-in product, never to discovery. A creator profile or
+  // shop is part of the product once you are signed in, so it keeps the sidebar too.
+  const showSidebar =
+    (!isPublicSurface || (isCreatorSurface && !!user)) &&
+    !isLoginPage &&
+    !isOnboardingPage &&
+    !isLivePage;
 
   const queryParams = new URLSearchParams(location.search);
   // The community view keeps the open channel in the URL (?view=community&id=…&channelId=…).

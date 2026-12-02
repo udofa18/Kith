@@ -25,6 +25,7 @@ type Tab = 'products' | 'sales' | 'purchases' | 'billing';
 
 interface ProductRow {
   id: string;
+  slug: string | null;
   title: string;
   product_type: string | null;
   cover_url: string | null;
@@ -112,7 +113,7 @@ export default function Dashboard() {
       const [productRes, saleRes, earningRes, purchaseRes, balanceRes] = await Promise.all([
         supabase!
           .from('products')
-          .select('id, title, product_type, cover_url, price_cents, currency, sales_count, rating_avg, rating_count, status, promoted_until')
+          .select('id, slug, title, product_type, cover_url, price_cents, currency, sales_count, rating_avg, rating_count, status, promoted_until')
           .eq('creator_uid', uid)
           .order('created_at', { ascending: false }),
         supabase!
@@ -436,7 +437,7 @@ export default function Dashboard() {
                     </p>
                   </div>
                   <div className="flex gap-2">
-                    <Link to={`/products/${p.id}`} className="inline-flex items-center gap-1.5 rounded-full border border-border-strong px-3.5 py-1.5 text-sm font-semibold hover:bg-muted">
+                    <Link to={`/products/${p.slug || p.id}`} className="inline-flex items-center gap-1.5 rounded-full border border-border-strong px-3.5 py-1.5 text-sm font-semibold hover:bg-muted">
                       <Eye size={14} /> View
                     </Link>
                     <Link to={`/edit/${p.id}`} className="inline-flex items-center gap-1.5 rounded-full border border-border-strong px-3.5 py-1.5 text-sm font-semibold hover:bg-muted">

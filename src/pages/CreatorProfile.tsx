@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { formatDistanceToNowStrict } from 'date-fns';
-import { Bookmark, Calendar, FileText, Image as ImageIcon, Layers, MessageCircle, Package, Play, UserX, Users } from 'lucide-react';
+import { Bookmark, Calendar, FileText, Image as ImageIcon, Layers, MessageCircle, Play, UserX, Users } from 'lucide-react';
 import { auth } from '../firebase';
 import { queryKeys } from '../lib/queryClient';
 import { useInView } from '../hooks/useInView';
@@ -11,29 +11,28 @@ import FeedEmpty from '../features/feed/components/FeedEmpty';
 import PageHeader from '../components/ui/PageHeader';
 import PostCard from '../components/PostCard';
 import ArticleCard from '../components/ArticleCard';
-import ProductCard from '../components/ProductCard';
+import MarketCard from '../components/marketplace/MarketCard';
 import EventCard from '../components/EventCard';
 import CommunityCard from '../components/CommunityCard';
 import ProfileHeader from '../features/profile/ProfileHeader';
+import { fetchStorefront } from '../lib/studio';
 import {
   displayName, fetchBookmarks, fetchPostCount, fetchProfileMedia, fetchProfilePosts, fetchProfileReplies,
   fetchRelationship, fetchSection, fetchSectionCounts, photoOf, resolveProfile, type SectionKey,
 } from '../features/profile/api';
 
-type Tab = 'posts' | 'replies' | 'media' | SectionKey | 'saved';
+type ProfileSection = Exclude<SectionKey, 'products'>;
+type Tab = 'posts' | 'replies' | 'media' | ProfileSection | 'saved';
 
 const TAB_LABELS: Record<Tab, string> = {
   posts: 'Posts',
   replies: 'Replies',
   media: 'Media',
   articles: 'Articles',
-  products: 'Products',
   events: 'Events',
   communities: 'Communities',
   saved: 'Saved',
-};
-
-export default function CreatorProfile() {
+};export default function CreatorProfile() {
   const { id: param = '' } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -72,6 +71,12 @@ export default function CreatorProfile() {
     enabled: !!id,
     staleTime: 60_000,
   });
+  const { data: storefront } = useQuery({
+    queryKey: ['storefront', id],
+    queryFn: () => fetchStorefront(id!),
+    enabled: !!id,
+    staleTime: 60_000,
+  });
   const { data: sectionCounts } = useQuery({
     queryKey: ['profile-sections', id, isMe],
     queryFn: () => fetchSectionCounts(id!, isMe),
@@ -82,20 +87,28 @@ export default function CreatorProfile() {
   // Content tabs appear only when there's something in them (always on your own profile),
   // and only when the owner has left that section in their showcase.
   const showcase = profile?.data?.settings?.profile?.showShowcase;
+  const requested = searchParams.get('tab');
   const tabs: Tab[] = [
     'posts', 'replies', 'media',
-    ...(['articles', 'products', 'events', 'communities'] as SectionKey[]).filter(
-      (k) => showcase?.[k] !== false && (isMe || (sectionCounts?.[k] ?? 0) > 0),
-    ),
+    ...(['articles', 'events', 'communities'] as ProfileSection[]).filter((k) => {
+      return showcase?.[k] !== false && (isMe || (sectionCounts?.[k] ?? 0) > 0);
+    }),
     ...(isMe ? (['saved'] as Tab[]) : []),
   ];
-  const requested = searchParams.get('tab') as Tab | null;
-  const tab: Tab = requested && tabs.includes(requested) ? requested : 'posts';
+  const tab: Tab = requested && tabs.includes(requested as Tab) ? (requested as Tab) : 'posts';
   const selectTab = (next: Tab) => setSearchParams(p => {
     const params = new URLSearchParams(p);
     if (next === 'posts') params.delete('tab'); else params.set('tab', next);
     return params;
   }, { replace: true });
+
+  // The shop moved to its own page. Old `?tab=products` links land there instead of an empty tab.
+  useEffect(() => {
+    if (requested === 'products' && id) navigate(`/creators/${id}/shop`, { replace: true });
+  }, [requested, id, navigate]);
+
+  // Hold the profile while that redirect resolves, so the posts tab never flashes.
+  if (requested === 'products' && id) return <ProfileSkeleton />;
 
   if (isLoading) return <ProfileSkeleton />;
 
@@ -154,7 +167,7 @@ export default function CreatorProfile() {
   return (
     <div className="max-w-[640px] mx-auto min-h-screen text-black dark:text-white pb-24 lg:border-x border-black/10 dark:border-white/10">
       <PageHeader title={name} subtitle={postCount === undefined ? undefined : `${postCount} ${postCount === 1 ? 'post' : 'posts'}`} />
-      <ProfileHeader profile={profile} relationship={relationship} me={me} myFollowing={myFollowing} />
+      <ProfileHeader profile={profile} relationship={relationship} me={me} myFollowing={myFollowing} storefront={storefront} shopCount={sectionCounts?.products ?? 0} />
 
       <nav aria-label="Profile sections" className="sticky top-[53px] z-30 mt-4 bg-background border-b border-black/10 dark:border-white/10">
         <div className="flex overflow-x-auto no-scrollbar">
@@ -180,7 +193,7 @@ export default function CreatorProfile() {
       {tab === 'posts' && <PostsTab userId={id} isMe={isMe} name={name} includeFollowers={includeFollowers} />}
       {tab === 'replies' && <RepliesTab userId={id} name={name} />}
       {tab === 'media' && <MediaTab userId={id} name={name} includeFollowers={includeFollowers} />}
-      {(tab === 'articles' || tab === 'products' || tab === 'events' || tab === 'communities') && (
+      {(tab === 'articles' || tab === 'events' || tab === 'communities') && (
         <SectionTab section={tab} userId={id} isMe={isMe} />
       )}
       {tab === 'saved' && isMe && <SavedTab userId={id} />}
@@ -291,14 +304,13 @@ function MediaTab({ userId, name, includeFollowers }: { userId: string; name: st
   );
 }
 
-const SECTION_EMPTY: Record<SectionKey, { icon: typeof FileText; title: string; body: string }> = {
+const SECTION_EMPTY: Record<ProfileSection, { icon: typeof FileText; title: string; body: string }> = {
   articles: { icon: FileText, title: 'No articles yet', body: 'Long-form writing shows up here.' },
-  products: { icon: Package, title: 'No products yet', body: 'Things for sale show up here.' },
   events: { icon: Calendar, title: 'No events yet', body: 'Hosted events show up here.' },
   communities: { icon: Users, title: 'No communities yet', body: 'Communities joined show up here.' },
 };
 
-function SectionTab({ section, userId, isMe }: { section: SectionKey; userId: string; isMe: boolean }) {
+function SectionTab({ section, userId, isMe }: { section: ProfileSection; userId: string; isMe: boolean }) {
   const navigate = useNavigate();
   const { data: items, isLoading } = useQuery({
     queryKey: ['profile-section', section, userId, isMe],
@@ -314,8 +326,6 @@ function SectionTab({ section, userId, isMe }: { section: SectionKey; userId: st
   switch (section) {
     case 'articles':
       return <div className="p-4 space-y-4">{items.map(a => <ArticleCard key={a.id} article={a} isOwner={isMe} />)}</div>;
-    case 'products':
-      return <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">{items.map(p => <ProductCard key={p.id} product={p} />)}</div>;
     case 'events':
       return <div className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">{items.map(e => <EventCard key={e.id} event={e} compact />)}</div>;
     case 'communities':
@@ -341,7 +351,7 @@ function SavedTab({ userId }: { userId: string }) {
       <p className="px-5 py-2.5 text-xs text-black/50 dark:text-white/50 border-b border-black/10 dark:border-white/10">Only you can see what you've saved.</p>
       {items.map(item => item.bookmarkType === 'post'
         ? <PostCard key={item.id} post={item} compact />
-        : <div key={item.id} className="p-4 border-b border-black/10 dark:border-white/10">{item.bookmarkType === 'article' ? <ArticleCard article={item} /> : <ProductCard product={item} />}</div>)}
+        : <div key={item.id} className="p-4 border-b border-black/10 dark:border-white/10">{item.bookmarkType === 'article' ? <ArticleCard article={item} /> : <MarketCard product={item} />}</div>)}
     </div>
   );
 }

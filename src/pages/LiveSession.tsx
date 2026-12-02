@@ -66,6 +66,7 @@ import {
   Unlock,
   Sparkles,
   Gift,
+  Maximize2,
   ChevronRight
 } from 'lucide-react';
 import LiveChat from '../components/live/LiveChat';
@@ -482,7 +483,7 @@ export default function LiveSession() {
   }
 
   return (
-    <div className="h-screen bg-[#050505] flex flex-col overflow-hidden relative">
+    <div className="relative flex h-full min-h-0 flex-col overflow-hidden bg-[#050505] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       {/* Placeholder screen when PiP is active */}
       <AnimatePresence>
         {session.isActive && session.isMinimized && session.pipWindow && (
@@ -638,6 +639,10 @@ export default function LiveSession() {
                 spotlightIdentity={spotlightIdentity}
                 manualPinnedTrack={manualPinnedTrack}
                 onPin={(identity, source) => setManualPinnedTrack({ identity, source })}
+                onOpenPeople={() => {
+                  setActiveTab('participants');
+                  setShowSidebar(true);
+                }}
               />
               {/* Floating reactions rise over the video from random points near the
                   floor. The layer sits below the controls so bubbles pass behind them. */}
@@ -648,7 +653,7 @@ export default function LiveSession() {
             </div>
 
             {/* Notifications Overlay */}
-            <div className="pointer-events-none absolute left-1/2 top-4 z-[60] flex -translate-x-1/2 flex-col gap-2">
+            <div className="pointer-events-none absolute left-1/2 top-20 z-[60] flex -translate-x-1/2 flex-col gap-2 landscape:top-4 lg:top-4">
               <AnimatePresence>
                 {notifications.map(n => {
                   const tone =
@@ -710,7 +715,7 @@ export default function LiveSession() {
             />
 
             {/* Custom Controls Overlay */}
-            <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-50 flex justify-center p-3 sm:p-4">
+            <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-50 flex justify-center p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-4">
               <div className="pointer-events-auto max-w-full">
                 <CustomControlBar
                   allowReactions={settings.reactions}
@@ -779,7 +784,7 @@ export default function LiveSession() {
               />
             </motion.aside>
           ) : (
-            <motion.div key="sidebar-drawer" className="fixed inset-0 z-[90] flex justify-end">
+            <motion.div key="sidebar-drawer" className="fixed inset-0 z-[90] flex items-end justify-center">
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
@@ -788,12 +793,13 @@ export default function LiveSession() {
                 className="absolute inset-0 bg-black/60 backdrop-blur-sm"
               />
               <motion.aside
-                initial={{ x: '100%' }}
-                animate={{ x: 0 }}
-                exit={{ x: '100%' }}
-                transition={{ type: 'spring', damping: 30, stiffness: 280 }}
-                className="relative flex h-full w-[min(92vw,392px)] flex-col border-l border-white/[0.08] bg-[#09070c] shadow-2xl"
+                initial={{ y: '100%' }}
+                animate={{ y: 0 }}
+                exit={{ y: '100%' }}
+                transition={{ type: 'spring', damping: 34, stiffness: 320 }}
+                className="relative flex h-[min(82dvh,680px)] w-full flex-col overflow-hidden rounded-t-[28px] border-t border-white/[0.08] bg-[#09070c] pb-[env(safe-area-inset-bottom)] shadow-[0_-30px_90px_-20px_rgba(0,0,0,0.8)]"
               >
+                <div className="mx-auto mt-2 h-1 w-11 shrink-0 rounded-full bg-white/15" aria-hidden />
                 <SidebarPanel
                   eventId={eventId!}
                   activeTab={activeTab}
@@ -1482,16 +1488,44 @@ function MuteAllControl() {
   );
 }
 
+/** Tracks whether the viewport is taller than it is wide. */
+function useViewportOrientation() {
+  const [portrait, setPortrait] = useState(() =>
+    typeof window === 'undefined' ? true : window.innerHeight >= window.innerWidth,
+  );
+
+  useEffect(() => {
+    const query = window.matchMedia('(orientation: portrait)');
+    const update = () => setPortrait(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+
+  return portrait;
+}
+
+function readParticipantMeta(participant?: Participant): Record<string, any> {
+  if (!participant?.metadata) return {};
+  try {
+    return JSON.parse(participant.metadata);
+  } catch {
+    return {};
+  }
+}
+
 function SessionLayout({ 
   hostId, 
   spotlightIdentity,
   manualPinnedTrack, 
-  onPin 
+  onPin,
+  onOpenPeople,
 }: { 
   hostId?: string; 
   spotlightIdentity?: string | null;
   manualPinnedTrack: { identity: string; source: Track.Source } | null;
   onPin: (identity: string, source: Track.Source) => void;
+  onOpenPeople?: () => void;
 }) {
   const tracks = useTracks(
     [
@@ -1503,6 +1537,16 @@ function SessionLayout({
 
   const screenShareTrack = tracks.find(t => t.source === Track.Source.ScreenShare);
   const cameraTracks = tracks.filter(t => t.source === Track.Source.Camera);
+  const viewportPortrait = useViewportOrientation();
+  const [stageDimensions, setStageDimensions] = useState<{ width: number; height: number } | null>(null);
+  // null follows the host's orientation; the viewer can override it.
+  const [fitOverride, setFitOverride] = useState<boolean | null>(null);
+
+  const handleVideoDimensions = useCallback((next: { width: number; height: number }) => {
+    setStageDimensions(previous =>
+      previous && previous.width === next.width && previous.height === next.height ? previous : next,
+    );
+  }, []);
   
   // Determine the pinned track: 
   // 1. Manual pin takes priority
@@ -1518,17 +1562,49 @@ function SessionLayout({
     ? cameraTracks.find(t => t.participant.identity === spotlightIdentity)
     : null;
   const pinnedTrack = manualTrack || screenShareTrack || spotlightTrack || hostTrack || cameraTracks[0];
+
+  const pinnedKey = pinnedTrack ? `${pinnedTrack.participant.identity}:${pinnedTrack.source}` : '';
+
+  useEffect(() => {
+    // A new stage means a new camera: forget the previous measurements and let
+    // the layout choose fit/fill for this person.
+    setStageDimensions(null);
+    setFitOverride(null);
+  }, [pinnedKey]);
+
+  const publicationDimensions =
+    pinnedTrack && 'publication' in pinnedTrack ? pinnedTrack.publication?.dimensions : undefined;
+  const dimensions = stageDimensions || publicationDimensions;
+
+  // A laptop camera is landscape, a phone held upright is portrait. Portrait
+  // video on a portrait phone fills the screen; anything crossed over is
+  // letterboxed over a blurred copy instead of being cropped.
+  const hostIsLandscape = dimensions ? dimensions.width >= dimensions.height : !viewportPortrait;
+  const isScreenSharePinned = pinnedTrack?.source === Track.Source.ScreenShare;
+  const autoContain = hostIsLandscape ? viewportPortrait : !viewportPortrait;
+  const contain = isScreenSharePinned || (fitOverride ?? autoContain);
   
-  // Other tracks to show in the sidebar (excluding the pinned one)
+  // Other tracks to show in the sidebar / filmstrip (excluding the pinned one)
   const sidebarTracks = tracks.filter(t => t !== pinnedTrack);
+  const stripTracks = cameraTracks
+    .filter(t => t !== pinnedTrack)
+    .sort(
+      (a, b) =>
+        Number(b.participant.identity === hostId) - Number(a.participant.identity === hostId),
+    );
 
   return (
-    <div className="h-full w-full flex flex-row p-4 pb-24 gap-4 overflow-hidden bg-black">
+    <div className="flex h-full w-full flex-row gap-0 overflow-hidden bg-black p-0 lg:gap-4 lg:p-4 lg:pb-24">
       {/* Main Focus Area */}
-      <div className="flex-1 relative rounded-2xl overflow-hidden border border-white/10 bg-zinc-900/50 shadow-2xl group">
+      <div className="group relative min-w-0 flex-1 overflow-hidden bg-black lg:rounded-2xl lg:border lg:border-white/10 lg:shadow-2xl">
         {pinnedTrack ? (
           <TrackRefContext.Provider value={pinnedTrack}>
-            <CustomParticipantTile onPin={() => onPin(pinnedTrack.participant.identity, pinnedTrack.source)} isPinned />
+            <CustomParticipantTile
+              onPin={() => onPin(pinnedTrack.participant.identity, pinnedTrack.source)}
+              isPinned
+              fitMode={contain ? 'contain' : 'cover'}
+              onVideoDimensions={handleVideoDimensions}
+            />
           </TrackRefContext.Provider>
         ) : (
           <div className="h-full w-full flex items-center justify-center text-white/20">
@@ -1538,11 +1614,82 @@ function SessionLayout({
             </div>
           </div>
         )}
+
+        {/* Mobile: people collapse into a thin avatar strip; tapping a face
+            promotes them to the stage. Hidden once there is room for tiles. */}
+        {stripTracks.length > 0 && (
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-30 flex bg-gradient-to-b from-black/60 to-transparent px-3 pb-7 pt-2 landscape:hidden lg:hidden">
+            <div className="pointer-events-auto flex w-full items-center gap-2 overflow-x-auto no-scrollbar">
+              {stripTracks.map(track => {
+                const participant = track.participant;
+                const metadata = readParticipantMeta(participant);
+                const photo = metadata.photoURL || metadata.avatar || '';
+                const isHost = participant.identity === hostId;
+                return (
+                  <button
+                    key={`${participant.identity}-${track.source}`}
+                    onClick={() => onPin(participant.identity, track.source)}
+                    className="flex w-12 shrink-0 flex-col items-center gap-1"
+                  >
+                    <span
+                      className={`relative grid h-9 w-9 place-items-center overflow-hidden rounded-full bg-white/10 text-[11px] font-bold uppercase text-white/75 ring-2 transition-all ${
+                        participant.isSpeaking ? 'ring-emerald-400' : 'ring-white/10'
+                      }`}
+                    >
+                      {photo ? (
+                        <img src={photo} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+                      ) : (
+                        (participant.name || participant.identity).slice(0, 1)
+                      )}
+                      {metadata.handRaised && (
+                        <span className="absolute -right-0.5 -top-0.5 grid h-4 w-4 place-items-center rounded-full bg-amber-400 text-black">
+                          <Hand size={9} fill="currentColor" />
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={`w-full truncate text-center text-[9px] font-semibold ${
+                        isHost ? 'text-amber-300' : 'text-white/60'
+                      }`}
+                    >
+                      {isHost ? 'Host' : participant.name || 'Guest'}
+                    </span>
+                  </button>
+                );
+              })}
+
+              {onOpenPeople && (
+                <button
+                  onClick={onOpenPeople}
+                  className="flex w-12 shrink-0 flex-col items-center gap-1"
+                >
+                  <span className="grid h-9 w-9 place-items-center rounded-full border border-dashed border-white/25 bg-white/5 text-white/60">
+                    <Users size={15} />
+                  </span>
+                  <span className="text-[9px] font-semibold text-white/60">People</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Let the viewer override the automatic fit/fill choice. */}
+        {pinnedTrack && !isScreenSharePinned && dimensions && (
+          <button
+            onClick={() => setFitOverride(!contain)}
+            className="absolute bottom-28 right-3 z-30 flex items-center gap-1 rounded-full border border-white/10 bg-black/55 px-2.5 py-1.5 text-[10px] font-bold text-white/70 backdrop-blur-md transition-colors hover:bg-black/75 hover:text-white lg:bottom-4 lg:right-4"
+            title={contain ? 'Fill the stage' : 'Fit the whole frame'}
+          >
+            {contain ? <Maximize2 size={12} /> : <Minimize2 size={12} />}
+            {contain ? 'Fill' : 'Fit'}
+          </button>
+        )}
       </div>
 
-      {/* Participants Sidebar (Inside Video Area) */}
+      {/* Participants rail: a vertical filmstrip on mobile landscape, the full
+          rail from lg up. Portrait phones use the avatar strip above. */}
       {sidebarTracks.length > 0 && (
-        <div className="w-48 md:w-64 flex flex-col gap-3 overflow-y-auto scrollbar-hide shrink-0 pb-4">
+        <div className="hidden w-24 shrink-0 flex-col gap-2 overflow-y-auto scrollbar-hide pb-24 landscape:flex lg:flex lg:w-64 lg:gap-3 lg:pb-4">
           <AnimatePresence>
             {sidebarTracks.map((track) => (
               <motion.div 
@@ -1568,36 +1715,78 @@ function SessionLayout({
 function CustomParticipantTile({ 
   isSmall = false, 
   onPin,
-  isPinned = false
+  isPinned = false,
+  fitMode = 'cover',
+  onVideoDimensions,
 }: { 
   isSmall?: boolean; 
   onPin?: () => void;
   isPinned?: boolean;
+  fitMode?: 'contain' | 'cover';
+  onVideoDimensions?: (dimensions: { width: number; height: number }) => void;
 }) {
   const trackRef = useTrackRefContext();
   const participant = trackRef?.participant;
   const isScreenShare = trackRef?.source === Track.Source.ScreenShare;
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const reportDimensions = useCallback(() => {
+    const element = videoRef.current;
+    if (!element || !onVideoDimensions) return;
+    if (element.videoWidth > 0 && element.videoHeight > 0) {
+      onVideoDimensions({ width: element.videoWidth, height: element.videoHeight });
+    }
+  }, [onVideoDimensions]);
+
+  useEffect(() => {
+    reportDimensions();
+  }, [reportDimensions, trackRef]);
 
   if (!participant || !trackRef) return null;
 
   const isLocal = participant.identity === auth.currentUser?.uid;
-  const participantMetadata = participant.metadata ? JSON.parse(participant.metadata) : {};
+  const participantMetadata = readParticipantMeta(participant);
   const avatarUrl = participantMetadata.photoURL || participantMetadata.avatar || (participant.identity.startsWith('guest_') ? `https://api.dicebear.com/7.x/initials/svg?seed=${participant.identity}` : null);
   const handRaised = participantMetadata.handRaised;
+  const contain = isScreenShare || fitMode === 'contain';
+  const mirrored = isLocal && !isScreenShare;
+  const showBackdrop = contain && !isScreenShare && participant.isCameraEnabled;
   
   return (
-    <div className={`relative rounded-2xl overflow-hidden border border-white/10 bg-zinc-900 group h-full w-full shadow-2xl ${isSmall ? 'rounded-xl' : ''} ${handRaised ? 'ring-2 ring-yellow-500' : ''}`}>
+    <div className={`relative overflow-hidden bg-zinc-900 group h-full w-full shadow-2xl ${
+      isSmall
+        ? 'rounded-xl border border-white/10'
+        : 'rounded-none border-0 lg:rounded-2xl lg:border lg:border-white/10'
+    } ${handRaised ? 'ring-2 ring-yellow-500' : ''}`}>
       {/* Video Track */}
       {(trackRef.source === Track.Source.Camera || trackRef.source === Track.Source.ScreenShare) && 'publication' in trackRef && trackRef.publication && (
-        <VideoTrack 
-          trackRef={trackRef as any} 
-          className={`w-full h-full ${isScreenShare ? 'object-contain bg-black' : 'object-cover'}`} 
-          // Mirror the local camera so the preview matches a mirror, the way
-          // every self-view does. Screen shares and remote feeds stay untouched.
-          style={isLocal && !isScreenShare ? { transform: 'scaleX(-1)' } : undefined}
-          disablePictureInPicture
-          playsInline
-        />
+        <>
+          {/* A blurred copy fills the letterbox so a laptop host on a phone
+              does not sit in a slab of black. */}
+          {showBackdrop && (
+            <VideoTrack
+              trackRef={trackRef as any}
+              muted
+              aria-hidden
+              className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-40 blur-2xl"
+              style={mirrored ? { transform: 'scaleX(-1) scale(1.1)' } : { transform: 'scale(1.1)' }}
+              disablePictureInPicture
+              playsInline
+            />
+          )}
+          <VideoTrack 
+            ref={videoRef}
+            trackRef={trackRef as any} 
+            className={`relative w-full h-full ${contain ? 'object-contain' : 'object-cover'}`} 
+            // Mirror the local camera so the preview matches a mirror, the way
+            // every self-view does. Screen shares and remote feeds stay untouched.
+            style={mirrored ? { transform: 'scaleX(-1)' } : undefined}
+            onLoadedMetadata={reportDimensions}
+            onLoadedData={reportDimensions}
+            disablePictureInPicture
+            playsInline
+          />
+        </>
       )}
 
       {/* Placeholder for Camera Off */}
@@ -1648,7 +1837,7 @@ function CustomParticipantTile({
         )}
       </div>
 
-      <div className={`absolute ${isSmall ? 'bottom-2 left-2 right-2' : 'bottom-3 left-3 right-3'} flex items-center justify-between z-10`}>
+      <div className={`absolute ${isSmall ? 'bottom-2 left-2 right-2' : 'bottom-24 left-3 right-3 lg:bottom-3'} flex items-center justify-between z-10`}>
         <div className={`flex items-center gap-2 ${isSmall ? 'px-2 py-1' : 'px-3 py-1.5'} bg-black/60 backdrop-blur-md border border-white/10 rounded-xl`}>
           <span className={`${isSmall ? 'text-[10px]' : 'text-xs'} font-bold text-white truncate max-w-[150px]`}>
             {participant.name || participant.identity}
@@ -2009,50 +2198,52 @@ function CustomControlBar({
       {reactionLayer &&
         createPortal(<LiveReactionLayer reactions={activeReactions} />, reactionLayer)}
 
-      <div className="flex max-w-full items-center gap-1.5 rounded-3xl border border-white/10 bg-black/60 px-2.5 py-2.5 shadow-[0_0_50px_rgba(0,0,0,0.5)] backdrop-blur-3xl sm:gap-2 sm:px-6 sm:py-3">
-        <div className="flex items-center gap-0.5 sm:gap-1">
-          <TrackToggle 
-            source={Track.Source.Microphone} 
-            showIcon={false}
-            className="!p-3 !rounded-2xl !bg-white/5 hover:!bg-white/10 !border-none !transition-all"
-          >
-            {localParticipant.isMicrophoneEnabled ? <Mic size={20} /> : <MicOff size={20} className="text-red-500" />}
-          </TrackToggle>
-          <TrackToggle 
-            source={Track.Source.Camera}
-            showIcon={false}
-            className="!p-3 !rounded-2xl !bg-white/5 hover:!bg-white/10 !border-none !transition-all"
-          >
-            {localParticipant.isCameraEnabled ? <Video size={20} /> : <VideoOff size={20} className="text-red-500" />}
-          </TrackToggle>
-          <button
-            onClick={handleScreenShare}
-            className={`!p-3 !rounded-2xl !bg-white/5 hover:!bg-white/10 !border-none !transition-all ${isScreenShareEnabled ? 'text-primary' : ''}`}
-            title="Share screen"
-          >
-            <MonitorUp size={20} />
-          </button>
-        </div>
-        
-        <div className="mx-1 h-8 w-px bg-white/10 sm:mx-2" />
+      <div className="flex max-w-full items-center gap-2 rounded-3xl border border-white/10 bg-black/60 px-2 py-2.5 shadow-[0_0_50px_rgba(0,0,0,0.5)] backdrop-blur-3xl sm:gap-3 sm:px-6 sm:py-3">
+        {/* Track and reaction controls scroll on narrow phones; Leave stays
+            pinned so the exit is never scrolled out of reach. */}
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar sm:gap-2">
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            <TrackToggle
+              source={Track.Source.Microphone}
+              showIcon={false}
+              className="!rounded-2xl !border-none !bg-white/5 !p-2.5 !transition-all hover:!bg-white/10 sm:!p-3"
+            >
+              {localParticipant.isMicrophoneEnabled ? <Mic size={20} /> : <MicOff size={20} className="text-red-500" />}
+            </TrackToggle>
+            <TrackToggle
+              source={Track.Source.Camera}
+              showIcon={false}
+              className="!rounded-2xl !border-none !bg-white/5 !p-2.5 !transition-all hover:!bg-white/10 sm:!p-3"
+            >
+              {localParticipant.isCameraEnabled ? <Video size={20} /> : <VideoOff size={20} className="text-red-500" />}
+            </TrackToggle>
+            <button
+              onClick={handleScreenShare}
+              className={`!rounded-2xl !border-none !bg-white/5 !p-2.5 !transition-all hover:!bg-white/10 sm:!p-3 ${isScreenShareEnabled ? 'text-primary' : ''}`}
+              title="Share screen"
+            >
+              <MonitorUp size={20} />
+            </button>
+          </div>
 
-        <div className="flex items-center gap-0.5 sm:gap-1">
-          <button
-            onClick={toggleHand}
-            disabled={!allowHands}
-            className={`p-3 rounded-2xl transition-all disabled:cursor-not-allowed disabled:opacity-35 ${
-              isHandRaised ? 'bg-yellow-500 text-black shadow-[0_0_20px_rgba(234,179,8,0.3)]' : 'bg-white/5 hover:bg-white/10 text-white/70'
-            }`}
-            title={allowHands ? 'Raise hand' : 'Hand raises are off'}
-          >
-            <Hand size={20} fill={isHandRaised ? 'currentColor' : 'none'} />
-          </button>
+          <div className="mx-1 h-8 w-px shrink-0 bg-white/10 sm:mx-2" />
 
-          <div className="relative">
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            <button
+              onClick={toggleHand}
+              disabled={!allowHands}
+              className={`rounded-2xl p-2.5 transition-all disabled:cursor-not-allowed disabled:opacity-35 sm:p-3 ${
+                isHandRaised ? 'bg-yellow-500 text-black shadow-[0_0_20px_rgba(234,179,8,0.3)]' : 'bg-white/5 hover:bg-white/10 text-white/70'
+              }`}
+              title={allowHands ? 'Raise hand' : 'Hand raises are off'}
+            >
+              <Hand size={20} fill={isHandRaised ? 'currentColor' : 'none'} />
+            </button>
+
             <button
               onClick={() => { if (allowReactions) setShowReactions(!showReactions); else toast('The host has turned off reactions'); }}
               disabled={!allowReactions}
-              className={`p-3 rounded-2xl transition-all disabled:cursor-not-allowed disabled:opacity-35 ${
+              className={`shrink-0 rounded-2xl p-2.5 transition-all disabled:cursor-not-allowed disabled:opacity-35 sm:p-3 ${
                 showReactions ? 'bg-primary text-white shadow-[0_0_20px_rgba(255,107,74,0.3)]' : 'bg-white/5 hover:bg-white/10 text-white/70'
               }`}
               title={allowReactions ? 'Reactions' : 'Reactions are off'}
@@ -2060,83 +2251,87 @@ function CustomControlBar({
               <Smile size={20} />
             </button>
 
-            <AnimatePresence>
-              {showReactions && allowReactions && (
-                <motion.div
-                  initial={{ opacity: 0, y: 12, scale: 0.97 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 12, scale: 0.97 }}
-                  className="fixed left-1/2 bottom-[88px] z-[70] w-max max-w-[calc(100vw-16px)] -translate-x-1/2 rounded-2xl border border-white/10 bg-black/85 px-2 py-2 shadow-2xl backdrop-blur-2xl sm:bottom-[100px] sm:px-3"
-                >
-                  <div className="flex flex-col items-center gap-1.5 sm:flex-row sm:justify-center sm:gap-2">
-                    <div className="flex items-center justify-center gap-1 sm:gap-2">
-                      {SOUND_REACTIONS.map(item => (
-                        <button
-                          key={item.sound}
-                          type="button"
-                          onClick={() => sendReaction(item.emoji, item.sound)}
-                          title={`${item.label} (with sound)`}
-                          className="flex w-[52px] shrink-0 flex-col items-center gap-1 rounded-xl bg-white/[0.05] px-1 py-1.5 transition-colors hover:bg-white/10 active:scale-95 sm:w-[58px]"
-                        >
-                          <span className="text-base leading-none sm:text-lg">{item.emoji}</span>
-                          <span className="flex h-2 items-end gap-[2px] text-white/35" aria-hidden>
-                            {[4, 7, 5, 6, 3].map((bar, index) => (
-                              <span
-                                key={index}
-                                className="w-[2px] rounded-full bg-current"
-                                style={{ height: `${bar}px` }}
-                              />
-                            ))}
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-
-                    <span className="hidden h-8 w-px shrink-0 bg-white/10 sm:block" aria-hidden />
-
-                    <div className="flex w-full items-center justify-center gap-0.5 sm:w-auto sm:gap-1">
-                      {QUIET_REACTIONS.map(emoji => (
-                        <button
-                          key={emoji}
-                          type="button"
-                          onClick={() => sendReaction(emoji)}
-                          title={`React with ${emoji}`}
-                          className="grid h-7 min-w-0 flex-1 place-items-center rounded-lg text-[15px] transition-transform hover:scale-110 hover:bg-white/10 active:scale-95 sm:h-10 sm:w-10 sm:flex-none sm:text-lg"
-                        >
-                          {emoji}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+            {auth.currentUser && (
+              <button
+                onClick={() => setShowGifts(true)}
+                className={`shrink-0 rounded-2xl p-2.5 transition-all sm:p-3 ${
+                  showGifts
+                    ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-black shadow-[0_0_20px_rgba(251,191,36,0.35)]'
+                    : 'bg-amber-400/10 text-amber-300 hover:bg-amber-400/20'
+                }`}
+                title="Send an XP gift"
+              >
+                <Gift size={20} />
+              </button>
+            )}
           </div>
-
-          {auth.currentUser && (
-            <button
-              onClick={() => setShowGifts(true)}
-              className={`p-3 rounded-2xl transition-all ${
-                showGifts
-                  ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-black shadow-[0_0_20px_rgba(251,191,36,0.35)]'
-                  : 'bg-amber-400/10 text-amber-300 hover:bg-amber-400/20'
-              }`}
-              title="Send an XP gift"
-            >
-              <Gift size={20} />
-            </button>
-          )}
         </div>
 
-        <div className="w-px h-8 bg-white/10 mx-2" />
+        <div className="h-8 w-px shrink-0 bg-white/10" />
 
         <button
           onClick={onLeave}
-          className="rounded-2xl border border-red-500/30 bg-red-500/20 px-4 py-3 font-bold text-red-500 transition-all hover:bg-red-500 hover:text-white sm:px-6"
+          className="flex shrink-0 items-center gap-1.5 rounded-2xl border border-red-500/30 bg-red-500/20 px-3 py-2.5 font-bold text-red-500 transition-all hover:bg-red-500 hover:text-white sm:px-6 sm:py-3"
         >
-          Leave
+          <LogOut size={18} />
+          <span className="hidden sm:inline">Leave</span>
         </button>
       </div>
+
+      {/* Reaction picker lives outside the scrolling control bar: the bar is
+          overflow-x-auto with a backdrop blur, which would otherwise clip and
+          re-anchor a fixed panel. */}
+      <AnimatePresence>
+        {showReactions && allowReactions && (
+          <motion.div
+            initial={{ opacity: 0, y: 12, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 12, scale: 0.97 }}
+            className="fixed bottom-[calc(88px+env(safe-area-inset-bottom))] left-1/2 z-[70] w-max max-w-[calc(100vw-16px)] -translate-x-1/2 rounded-2xl border border-white/10 bg-black/85 px-2 py-2 shadow-2xl backdrop-blur-2xl sm:bottom-[100px] sm:px-3"
+          >
+            <div className="flex flex-col items-center gap-1.5 sm:flex-row sm:justify-center sm:gap-2">
+              <div className="flex items-center justify-center gap-1 sm:gap-2">
+                {SOUND_REACTIONS.map(item => (
+                  <button
+                    key={item.sound}
+                    type="button"
+                    onClick={() => sendReaction(item.emoji, item.sound)}
+                    title={`${item.label} (with sound)`}
+                    className="flex w-[52px] shrink-0 flex-col items-center gap-1 rounded-xl bg-white/[0.05] px-1 py-1.5 transition-colors hover:bg-white/10 active:scale-95 sm:w-[58px]"
+                  >
+                    <span className="text-base leading-none sm:text-lg">{item.emoji}</span>
+                    <span className="flex h-2 items-end gap-[2px] text-white/35" aria-hidden>
+                      {[4, 7, 5, 6, 3].map((bar, index) => (
+                        <span
+                          key={index}
+                          className="w-[2px] rounded-full bg-current"
+                          style={{ height: `${bar}px` }}
+                        />
+                      ))}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <span className="hidden h-8 w-px shrink-0 bg-white/10 sm:block" aria-hidden />
+
+              <div className="flex w-full items-center justify-center gap-0.5 sm:w-auto sm:gap-1">
+                {QUIET_REACTIONS.map(emoji => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => sendReaction(emoji)}
+                    title={`React with ${emoji}`}
+                    className="grid h-7 min-w-0 flex-1 place-items-center rounded-lg text-[15px] transition-transform hover:scale-110 hover:bg-white/10 active:scale-95 sm:h-10 sm:w-10 sm:flex-none sm:text-lg"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <LiveGiftSheet
         isOpen={showGifts}

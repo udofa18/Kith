@@ -213,10 +213,10 @@ export default function MobileNav({ user }: { user: any }) {
             badge: unreadNotifications,
           },
           {
-            to: '/dashboard',
+            to: '/studio',
             icon: Layout,
-            label: 'Dashboard',
-            hint: 'Your home base',
+            label: 'Creator studio',
+            hint: 'Listings, orders and payouts',
             tone: TONES.feed,
           },
         ]

@@ -29,7 +29,7 @@ export default function PublicFooter() {
     { label: 'Join Kith', to: '/login?mode=signup' },
     { label: 'Sign in', to: '/login' },
     { label: 'Create a community', to: user ? '/feed?view=communities' : '/login?mode=signup' },
-    { label: 'Sell your work', to: user ? '/upload' : '/login?mode=signup' },
+    { label: 'Sell your work', to: user ? '/studio/products/new' : '/login?mode=signup' },
   ];
 
   const columns = [

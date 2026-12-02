@@ -9,7 +9,8 @@
  * - https://paystack.com/docs/api/transaction/
  * - https://paystack.com/docs/payments/verify-payments/
  * - https://paystack.com/docs/payments/webhooks/
- * - https://paystack.com/docs/api/transfer/ (payouts are intentionally not implemented yet)
+ * - https://paystack.com/docs/api/refund/
+ * - https://paystack.com/docs/api/transfer/
  */
 import crypto from 'crypto';
 import { ProviderConfigError, ProviderUnavailableError } from './paymentErrors.js';
@@ -473,8 +474,37 @@ export interface PaystackBank {
   code: string;
 }
 
-export function listNigerianBanks(): Promise<PaystackBank[]> {
-  return request('GET', '/bank?country=nigeria&perPage=100&use_cursor=false');
+interface PaystackBankRecord extends PaystackBank {
+  active?: boolean;
+  supports_transfer?: boolean;
+  is_deleted?: boolean;
+  currency?: string;
+}
+
+export async function listNigerianBanks(): Promise<PaystackBank[]> {
+  const banks = await request<PaystackBankRecord[]>(
+    'GET',
+    '/bank?country=nigeria&perPage=100&use_cursor=false',
+  );
+  // Only offer destinations that can actually receive a transfer. Paystack's list mixes in
+  // microfinance and inactive institutions that fail at recipient creation.
+  const seen = new Set<string>();
+  return (banks ?? [])
+    .filter(
+      bank =>
+        bank.name &&
+        bank.code &&
+        bank.active !== false &&
+        bank.supports_transfer !== false &&
+        bank.is_deleted !== true &&
+        (!bank.currency || bank.currency.toUpperCase() === 'NGN'),
+    )
+    .filter(bank => {
+      if (seen.has(bank.code)) return false;
+      seen.add(bank.code);
+      return true;
+    })
+    .map(bank => ({ name: bank.name, code: bank.code }));
 }
 
 export function resolveBankAccount(
@@ -496,5 +526,98 @@ export function createSubaccount(input: {
     settlement_bank: input.bankCode,
     account_number: input.accountNumber,
     percentage_charge: input.percentageCharge,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Refunds
+// ---------------------------------------------------------------------------
+
+export interface PaystackRefund {
+  id: number | string;
+  status: string;
+  amount: number;
+  currency: string;
+  transaction?: { id?: number; reference?: string } | string | number;
+}
+
+/**
+ * Refunds all or part of a charge. Paystack identifies the charge by its numeric id or the
+ * reference we created (`order id`). A partial refund requires `amountMinor`.
+ */
+export function refundTransaction(input: {
+  transaction: string;
+  amountMinor?: number;
+  merchantNote?: string;
+  customerNote?: string;
+}): Promise<PaystackRefund> {
+  const body: Record<string, unknown> = { transaction: input.transaction };
+  if (input.amountMinor !== undefined) {
+    assertMinorUnits(input.amountMinor);
+    if (input.amountMinor <= 0) throw new PaystackError('A refund amount must be greater than zero', 400);
+    body.amount = input.amountMinor;
+  }
+  if (input.merchantNote) body.merchant_note = input.merchantNote.slice(0, 200);
+  if (input.customerNote) body.customer_note = input.customerNote.slice(0, 200);
+  return request<PaystackRefund>('POST', '/refund', body);
+}
+
+// ---------------------------------------------------------------------------
+// Transfers (creator payouts)
+// ---------------------------------------------------------------------------
+
+export interface PaystackTransferRecipient {
+  recipient_code: string;
+  name?: string;
+  details?: { account_number?: string; bank_code?: string };
+}
+
+/** A NUBAN recipient is a Nigerian bank account that can receive transfers. */
+export function createTransferRecipient(input: {
+  name: string;
+  accountNumber: string;
+  bankCode: string;
+  description?: string;
+}): Promise<PaystackTransferRecipient> {
+  return request<PaystackTransferRecipient>('POST', '/transferrecipient', {
+    type: 'nuban',
+    name: input.name,
+    account_number: input.accountNumber,
+    bank_code: input.bankCode,
+    currency: 'NGN',
+    description: input.description,
+  });
+}
+
+export interface PaystackTransfer {
+  transfer_code: string;
+  reference: string;
+  status: string;
+  amount: number;
+  currency: string;
+  reason?: string;
+  recipient?: string | { recipient_code?: string };
+}
+
+/**
+ * Moves money from the Paystack balance to a recipient. `reference` is our payout id so webhooks
+ * and retries can match the transfer back to the reserved ledger amount.
+ */
+export function initiateTransfer(input: {
+  recipientCode: string;
+  amountMinor: number;
+  reference: string;
+  reason?: string;
+}): Promise<PaystackTransfer> {
+  assertMinorUnits(input.amountMinor);
+  if (input.amountMinor <= 0) throw new PaystackError('A transfer amount must be greater than zero', 400);
+  assertReference(input.reference);
+  return request<PaystackTransfer>('POST', '/transfer', {
+    source: 'balance',
+    amount: input.amountMinor,
+    recipient: input.recipientCode,
+    currency: 'NGN',
+    reference: input.reference,
+    reason: input.reason?.slice(0, 100) ?? 'Kith creator payout',
   });
 }

@@ -348,6 +348,10 @@ describe('community membership payments', () => {
   });
 
   it('disables the Paystack subscription when a monthly member cancels', async () => {
+    // Keep the paid period in the future: this assertion used to hardcode a date and started
+    // failing once that date arrived.
+    const periodEnd = new Date(Date.now() + 7 * 86_400_000).toISOString();
+    const graceUntil = new Date(new Date(periodEnd).getTime() + 3 * 86_400_000).toISOString();
     state.member = { userId: BUYER, role: 'member', paymentInterval: 'month' };
     state.subscription = {
       id: 'subscription-row-1',
@@ -356,7 +360,7 @@ describe('community membership payments', () => {
       provider_subscription_id: 'SUB_abc123',
       provider_email_token: 'email-token',
       status: 'active',
-      current_period_end: '2026-12-01T00:00:00.000Z',
+      current_period_end: periodEnd,
     };
 
     const { cancelCommunityMembership } = await import('../api/_lib/payments.js');
@@ -366,8 +370,8 @@ describe('community membership payments', () => {
     expect(result.body).toEqual({
       cancelled: true,
       mode: 'period_end',
-      accessUntil: '2026-12-01T00:00:00.000Z',
-      graceUntil: '2026-12-04T00:00:00.000Z',
+      accessUntil: periodEnd,
+      graceUntil,
     });
     expect(mocks.disableSubscription).toHaveBeenCalledWith({ code: 'SUB_abc123', token: 'email-token' });
     expect(state.updates).toContainEqual({

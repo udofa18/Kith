@@ -68,7 +68,7 @@ export function notificationTarget(
       return relatedId ? `/challenges/${relatedId}` : '/challenges';
 
     case 'xp_gift':
-      return '/dashboard';
+      return '/studio';
 
     case 'purchase':
     case 'payout':

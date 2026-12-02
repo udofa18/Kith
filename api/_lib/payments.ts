@@ -53,24 +53,34 @@ import {
 import { addDaysIso, membershipExpiryFields, membershipGraceDays } from './communityBilling.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const KINDS = ['product', 'event_ticket', 'event_boost', 'product_boost', 'community_membership'] as const;
+const KINDS = [
+  'product',
+  'event_ticket',
+  'event_boost',
+  'product_boost',
+  'community_membership',
+  'love_contribution',
+] as const;
 type OrderKind = (typeof KINDS)[number];
+
+/** Send Love limits, in minor units. The giver chooses the amount, so the server owns the bounds. */
+const LOVE_MIN_CONTRIBUTION_CENTS = 10_000; // ₦100
+const LOVE_MAX_CONTRIBUTION_CENTS = 1_000_000_000; // ₦10,000,000
 
 const DAY = 86_400_000;
 /** How long sale proceeds stay on hold before a creator can withdraw them. */
 const payoutHoldDays = () => Math.max(0, Number(process.env.PAYOUT_HOLD_DAYS ?? 7));
-/** Smallest withdrawal, in USD cents. */
-const MIN_WITHDRAWAL_CENTS = 1000;
-/** Stripe card payments are USD only. Kept for the balance/withdrawal UI. */
+/** Smallest withdrawal, in minor units, per payout currency. */
+const MIN_WITHDRAWAL_CENTS: Record<'NGN' | 'USD', number> = { NGN: 100_000, USD: 1_000 };
+/** Stripe card payments are USD only. Kept for the legacy Stripe payout adapter. */
 export const STRIPE_CURRENCY = 'USD';
 /**
- * Payouts are paused while Stripe is marked "coming soon". Checkout still collects money with
- * Paystack, and every seller share is credited to the existing creator ledger; withdrawals resume
- * once Stripe (the only payout adapter) is re-enabled.
+ * Payouts run through Paystack naira transfers. Set PAYOUTS_COMING_SOON=true to pause new
+ * withdrawals without hiding balances, history or payout setup.
  */
-export const PAYOUTS_COMING_SOON = true;
+export const PAYOUTS_COMING_SOON = process.env.PAYOUTS_COMING_SOON === 'true';
 export const PAYOUTS_COMING_SOON_MESSAGE =
-  'Payouts are coming soon. Keep selling — your earnings stay in your Kith balance until withdrawals open.';
+  'Payouts are paused right now. Keep selling — your earnings stay safe in your Kith balance.';
 /** Event boost tiers. Prices are USD cents and live only on the server. */
 export const BOOST_TIERS = {
   feed_3d: { label: 'Feed boost · 3 days', placement: 'feed', days: 3, cents: 900 },
@@ -117,10 +127,18 @@ function providerReturnBase(provider: PaymentProviderId): string {
   }
 }
 
-function successUrlFor(orderId: string, provider: PaymentProviderId, returnPath: string): string {
+function successUrlFor(
+  orderId: string,
+  provider: PaymentProviderId,
+  returnPath: string,
+  extraParams?: Record<string, string>,
+): string {
   const url = new URL(absoluteUrl(returnPath, providerReturnBase(provider)));
   url.searchParams.set('order', orderId);
   url.searchParams.set('provider', provider);
+  for (const [key, value] of Object.entries(extraParams ?? {})) {
+    url.searchParams.set(key, value);
+  }
   return url.toString();
 }
 
@@ -142,18 +160,60 @@ interface PricedTarget {
   /** Seller who receives most of the money. null for platform-only sales (boosts). */
   sellerId: string | null;
   currency: 'NGN' | 'USD';
+  /** What the buyer is charged. When the buyer covers the fee this includes it. */
   amountMinor: number;
+  /** The seller's list amount before any fee split, when the target knows it. */
+  listAmountMinor?: number;
+  /** The seller's net after the fee split, when the target has already computed it. */
+  sellerAmountMinor?: number;
+  /** The platform fee, when the target has already computed it. */
+  feeMinor?: number;
+  /** Who absorbs the platform fee. Only product listings set this today. */
+  feePayer?: 'seller' | 'buyer';
   title: string;
   metadata: Record<string, unknown>;
   productLines: Array<{ product_id: string; creator_id: string; unit_price_cents: number }>;
   returnPath: string;
 }
 
+interface PricedProduct {
+  price_cents: number;
+  product_type?: string | null;
+  pricing_mode?: string | null;
+  deposit_percent?: number | null;
+  deposit_amount_cents?: number | null;
+  min_hours?: number | null;
+}
+
+/**
+ * The seller amount collected now for a service listing: the fixed total, the deposit, or the
+ * hourly rate times the minimum hours. Non-service listings always collect the full price.
+ *
+ * Mirrors `sellerDueCents` in the browser so displayed prices and the checkout total agree.
+ */
+export function serviceAmountDueCents(product: PricedProduct): number {
+  const list = Number.isFinite(product.price_cents) ? Math.max(0, Math.round(product.price_cents)) : 0;
+  if (product.product_type !== 'service') return list;
+  if (product.pricing_mode === 'deposit') {
+    const fixed = Number(product.deposit_amount_cents);
+    if (Number.isFinite(fixed) && fixed > 0) return Math.min(Math.round(fixed), list);
+    const percent = Number(product.deposit_percent);
+    const pct = Number.isFinite(percent) && percent > 0 && percent <= 100 ? Math.round(percent) : 50;
+    return Math.floor((list * pct + 50) / 100);
+  }
+  if (product.pricing_mode === 'hourly') {
+    const hours = Math.max(1, Math.round(Number(product.min_hours) || 1));
+    const due = list * hours;
+    return Number.isSafeInteger(due) ? due : list;
+  }
+  return list;
+}
+
 async function priceProduct(uid: string, productId: string): Promise<PricedTarget> {
   const db = supabaseAdmin();
   const { data: product, error } = await db
     .from('products')
-    .select('id, title, creator_uid, status, price_cents, currency')
+    .select('id, title, creator_uid, product_type, status, price_cents, currency, fee_payer, pricing_mode, deposit_percent, deposit_amount_cents, min_hours')
     .eq('id', productId)
     .maybeSingle();
   if (error) throw error;
@@ -170,15 +230,34 @@ async function priceProduct(uid: string, productId: string): Promise<PricedTarge
   if (ownedError) throw ownedError;
   if (owned) throw new CheckoutError(409, 'You already own this product');
 
+  const listPriceCents = Math.max(0, Number(product.price_cents ?? 0));
+  const feePayer: 'seller' | 'buyer' = product.fee_payer === 'buyer' ? 'buyer' : 'seller';
+  // What the buyer is charged now: the full price, a deposit, or the hourly minimum. The fee is
+  // computed from that amount, so a deposit never pays the fee on the uninvoiced remainder.
+  const dueCents = serviceAmountDueCents(product);
+  const feeMinor = computeFee(dueCents, platformFeeBps());
+  const buyerTotalCents = feePayer === 'buyer' ? dueCents + feeMinor : dueCents;
+  const sellerNetCents = feePayer === 'buyer' ? dueCents : dueCents - feeMinor;
+
   return {
     kind: 'product',
     targetId: product.id,
     sellerId: product.creator_uid,
     currency: normalizeCurrency(product.currency),
-    amountMinor: product.price_cents,
+    amountMinor: buyerTotalCents,
+    listAmountMinor: dueCents,
+    sellerAmountMinor: sellerNetCents,
+    feeMinor,
+    feePayer,
     title: String(product.title ?? 'Product').slice(0, 120),
-    metadata: { productId: product.id },
-    productLines: [{ product_id: product.id, creator_id: product.creator_uid, unit_price_cents: product.price_cents }],
+    metadata: {
+      productId: product.id,
+      feePayer,
+      listAmountMinor: listPriceCents,
+      amountDueMinor: dueCents,
+      pricingMode: product.product_type === 'service' ? product.pricing_mode ?? 'fixed' : 'fixed',
+    },
+    productLines: [{ product_id: product.id, creator_id: product.creator_uid, unit_price_cents: buyerTotalCents }],
     returnPath: '/library',
   };
 }
@@ -363,7 +442,139 @@ async function priceCommunityMembership(uid: string, communityId: string): Promi
   };
 }
 
-async function priceTarget(kind: OrderKind, uid: string, targetId: string, tierId?: string): Promise<PricedTarget> {
+/**
+ * Prices one Send Love contribution.
+ *
+ * The giver chooses the amount, which is the only checkout kind allowed to do so. The server still
+ * owns every bound: minimum/maximum, the uncollected remainder when overfunding is off, and the fee
+ * split. `coverFee` is a per-contribution override that forces the giver to pay the platform fee even
+ * when the page normally absorbs it.
+ */
+async function priceLoveContribution(
+  uid: string | null,
+  pageId: string,
+  rawAmount: unknown,
+  coverFee: boolean,
+): Promise<PricedTarget> {
+  const db = supabaseAdmin();
+  const { data: page, error } = await db
+    .from('love_pages')
+    .select('id, owner_id, title, status, currency, target_cents, fee_payer, allow_overfunding, allow_anonymous, allow_messages')
+    .eq('id', pageId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!page) throw new CheckoutError(404, 'This Send Love page was not found');
+  if (page.status !== 'active') {
+    throw new CheckoutError(400, 'This page is not accepting contributions right now');
+  }
+  if (uid && page.owner_id === uid) {
+    throw new CheckoutError(400, "You can't contribute to your own page");
+  }
+
+  const currency = normalizeCurrency(page.currency);
+  if (currency !== 'NGN') {
+    throw new CheckoutError(400, 'Send Love is only available in naira right now');
+  }
+
+  const amount = typeof rawAmount === 'string' ? Number(rawAmount) : rawAmount;
+  if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0) {
+    throw new CheckoutError(400, 'Enter an amount to send');
+  }
+  if (amount < LOVE_MIN_CONTRIBUTION_CENTS) {
+    throw new CheckoutError(400, 'The smallest gift is ₦100');
+  }
+  if (amount > LOVE_MAX_CONTRIBUTION_CENTS) {
+    throw new CheckoutError(400, 'That amount is too large for one contribution');
+  }
+
+  const { data: contributions, error: contributionsError } = await db
+    .from('love_contributions')
+    .select('net_cents')
+    .eq('page_id', pageId);
+  if (contributionsError) throw contributionsError;
+  const raisedCents = (contributions ?? []).reduce(
+    (sum: number, row: { net_cents: number | null }) => sum + Math.max(0, Number(row.net_cents) || 0),
+    0,
+  );
+
+  const targetCents = page.target_cents === null ? null : Math.max(0, Math.round(Number(page.target_cents)));
+  const remainingCents = targetCents === null ? null : Math.max(0, targetCents - raisedCents);
+  const feePayer: 'seller' | 'buyer' = page.fee_payer === 'buyer' || coverFee ? 'buyer' : 'seller';
+  const feeBps = Math.min(9_999, Math.max(0, platformFeeBps()));
+
+  let chosenCents = amount;
+  if (page.allow_overfunding !== true && remainingCents !== null) {
+    if (remainingCents <= 0) {
+      throw new CheckoutError(409, 'This page has reached its target');
+    }
+    // With the giver covering the fee, the chosen amount is exactly what reaches the page. When the
+    // page absorbs the fee, the chosen amount must be a little larger to net the remaining balance.
+    const maxChosen =
+      feePayer === 'buyer' ? remainingCents : grossUpNetCents(remainingCents, feeBps);
+    if (chosenCents > maxChosen) chosenCents = maxChosen;
+    if (chosenCents < LOVE_MIN_CONTRIBUTION_CENTS) {
+      throw new CheckoutError(409, 'Only a small amount is left on this page. Add a custom amount or enable overfunding.');
+    }
+  }
+
+  const feeMinor = computeFee(chosenCents, feeBps);
+  const buyerTotalCents = feePayer === 'buyer' ? chosenCents + feeMinor : chosenCents;
+  const sellerNetCents = feePayer === 'buyer' ? chosenCents : chosenCents - feeMinor;
+
+  return {
+    kind: 'love_contribution',
+    targetId: page.id,
+    sellerId: page.owner_id,
+    currency: 'NGN',
+    amountMinor: buyerTotalCents,
+    listAmountMinor: chosenCents,
+    sellerAmountMinor: sellerNetCents,
+    feeMinor,
+    feePayer,
+    title: `Send Love: ${String(page.title ?? 'A gift').slice(0, 100)}`,
+    metadata: {
+      pageId: page.id,
+      pageOwnerId: page.owner_id,
+      contributionAmountMinor: chosenCents,
+      feeMinor,
+      feePayer,
+      pageFeePayer: page.fee_payer,
+      coverFee: feePayer === 'buyer',
+      raisedBeforeMinor: raisedCents,
+      remainingBeforeMinor: remainingCents,
+      allowOverfunding: page.allow_overfunding !== false,
+      allowAnonymous: page.allow_anonymous !== false,
+      allowMessages: page.allow_messages !== false,
+    },
+    productLines: [],
+    returnPath: `/love/${page.id}`,
+  };
+}
+
+/**
+ * Smallest gift amount whose net (after a seller-paid fee) reaches `netCents`.
+ * Used only to cap a no-overfunding page; normal "gift the full amount" forces buyer-pays instead.
+ */
+function grossUpNetCents(netCents: number, feeBps: number): number {
+  if (feeBps <= 0) return netCents;
+  let amount = Math.max(1, Math.ceil((netCents * 10_000) / (10_000 - feeBps)));
+  // Rounding can leave the net a few minor units short; step up until it covers the balance.
+  for (let i = 0; i < 4 && amount - computeFee(amount, feeBps) < netCents; i += 1) {
+    amount += 1;
+  }
+  return amount;
+}
+
+async function priceTarget(
+  kind: OrderKind,
+  uid: string,
+  targetId: string,
+  tierId?: string,
+  body?: any,
+): Promise<PricedTarget> {
+  if (kind === 'love_contribution') {
+    return priceLoveContribution(uid || null, targetId, body?.amountMinor, body?.coverFee === true);
+  }
   if (kind === 'product') return priceProduct(uid, targetId);
   if (kind === 'event_ticket') return priceEventTicket(uid, targetId);
   if (kind === 'product_boost') return priceProductBoost(uid, targetId, tierId ?? '');
@@ -729,14 +940,15 @@ async function syncConnectRow(account: stripeApi.ConnectAccountState): Promise<v
  */
 export async function getCheckoutOptions(body: any, authorization?: string): Promise<PaymentResult> {
   const uid = await uidFromAuthHeader(authorization);
-  if (!uid) return fail(401, 'Sign in required');
   const kind = body?.kind as OrderKind;
   const targetId = typeof body?.targetId === 'string' ? body.targetId : '';
   const tierId = typeof body?.tierId === 'string' ? body.tierId : undefined;
   if (!KINDS.includes(kind) || !/^[\w-]{1,128}$/.test(targetId)) return fail(400, 'Invalid checkout request');
+  // Send Love is the only guest checkout. Every other kind still requires a signed-in buyer.
+  if (kind !== 'love_contribution' && !uid) return fail(401, 'Sign in required');
 
   try {
-    const target = await priceTarget(kind, uid, targetId, tierId);
+    const target = await priceTarget(kind, uid ?? '', targetId, tierId, body);
     const providers = providersForCurrency(target.currency);
     // Payouts are paused while Stripe is "coming soon", so sellers do not need a connected payout
     // account to sell. Their share is still credited to the existing creator ledger.
@@ -753,11 +965,24 @@ export async function getCheckoutOptions(body: any, authorization?: string): Pro
         title: target.title,
         currency: target.currency,
         amountMinor: target.amountMinor,
+        listAmountMinor: target.listAmountMinor ?? target.amountMinor,
+        // The server is authoritative about the split; clients only use these for display.
+        feeMinor: target.sellerId
+          ? (target.feeMinor ?? computeFee(target.amountMinor, platformFeeBps()))
+          : 0,
+        feePayer: target.feePayer ?? 'seller',
         free: target.amountMinor === 0,
         provider: defaultPaymentProvider(),
         providers,
         comingSoonProviders,
         sellerReady,
+        ...(kind === 'love_contribution'
+          ? {
+              minAmountMinor: LOVE_MIN_CONTRIBUTION_CENTS,
+              maxAmountMinor: LOVE_MAX_CONTRIBUTION_CENTS,
+              coverFee: target.feePayer === 'buyer',
+            }
+          : {}),
       },
     };
   } catch (e) {
@@ -765,20 +990,110 @@ export async function getCheckoutOptions(body: any, authorization?: string): Pro
   }
 }
 
+const LOVE_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+/**
+ * A guest contribution still needs a real `users` row because `orders.buyer_id` is NOT NULL and
+ * provider validation reads the buyer's email. The synthetic row is never signed in to; it exists
+ * only to anchor the order and the receipt.
+ */
+async function createGuestUser(name: string, email: string): Promise<{ id: string; email: string }> {
+  const id = `guest_${randomUUID()}`;
+  const base =
+    email
+      .split('@')[0]
+      ?.toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 24) || 'guest';
+  const username = `${base}${randomUUID().replace(/-/g, '').slice(0, 8)}`;
+  const { error } = await supabaseAdmin().from('users').insert({
+    id,
+    uid: id,
+    username,
+    email,
+    display_name: name,
+  });
+  if (error) throw error;
+  return { id, email };
+}
+
 export async function createCheckout(body: any, authorization?: string): Promise<PaymentResult> {
   const uid = await uidFromAuthHeader(authorization);
-  if (!uid) return fail(401, 'Sign in required');
   const kind = body?.kind as OrderKind;
   const targetId = typeof body?.targetId === 'string' ? body.targetId : '';
   const tierId = typeof body?.tierId === 'string' ? body.tierId : undefined;
   if (!KINDS.includes(kind) || !/^[\w-]{1,128}$/.test(targetId)) return fail(400, 'Invalid checkout request');
+  // Send Love is the only guest checkout. Every other kind still requires a signed-in buyer.
+  if (kind !== 'love_contribution' && !uid) return fail(401, 'Sign in required');
 
   try {
-    const target = await priceTarget(kind, uid, targetId, tierId);
+    const target = await priceTarget(kind, uid ?? '', targetId, tierId, body);
     const orderId = randomUUID();
-    // Orders and order_items reference users, and Paystack needs a real email. Do this before the
-    // free path too, so a buyer who signed in before the marketplace tables existed can still check out.
-    const buyer = await ensureSupabaseUser(uid);
+    const isLove = kind === 'love_contribution';
+
+    // Gather the buyer and contributor details. Signed-in buyers reuse their profile; Send Love
+    // guests are anchored to a synthetic user row with the real email so receipts and provider
+    // validation work exactly as they do for a member.
+    let buyerId = uid ?? '';
+    let buyerEmail: string | null = null;
+
+    if (isLove) {
+      const rawName = typeof body?.contributorName === 'string' ? body.contributorName.trim().slice(0, 120) : '';
+      const rawEmail = typeof body?.contributorEmail === 'string' ? body.contributorEmail.trim() : '';
+      const phone = typeof body?.contributorPhone === 'string' ? body.contributorPhone.trim().slice(0, 40) : '';
+      // The page can disallow public anonymity or messages; the server ignores those fields rather
+      // than trusting the client. A message may still be kept privately when messages are off, so
+      // only the public display flag is enforced there.
+      const message = typeof body?.message === 'string' ? body.message.trim().slice(0, 500) : '';
+      const anonymous = body?.anonymous === true && target.metadata.allowAnonymous !== false;
+
+      if (uid) {
+        const buyer = await ensureSupabaseUser(uid);
+        const name = rawName || buyer.displayName || 'A Kith member';
+        const contactEmail = rawEmail || buyer.email || '';
+        // A signed-in giver pays with the email on their account: provider verification compares
+        // the charge's customer email to the stored buyer email. The typed contact email is still
+        // kept on the gift so the host can reply.
+        if (!buyer.email) {
+          throw new CheckoutError(400, 'Add an email address to your profile so we can send your receipt');
+        }
+        if (!LOVE_EMAIL_RE.test(contactEmail)) {
+          throw new CheckoutError(400, 'Enter a valid email address');
+        }
+        buyerEmail = buyer.email;
+        target.metadata = {
+          ...target.metadata,
+          contributorId: uid,
+          contributorName: name,
+          contributorEmail: contactEmail,
+          contributorPhone: phone || null,
+          message: message || null,
+          anonymous,
+        };
+      } else {
+        if (!rawName) throw new CheckoutError(400, 'Enter your name');
+        if (!LOVE_EMAIL_RE.test(rawEmail)) throw new CheckoutError(400, 'Enter a valid email address');
+        const guest = await createGuestUser(rawName, rawEmail);
+        buyerId = guest.id;
+        buyerEmail = guest.email;
+        target.metadata = {
+          ...target.metadata,
+          contributorId: null,
+          contributorName: rawName,
+          contributorEmail: rawEmail,
+          contributorPhone: phone || null,
+          message: message || null,
+          anonymous,
+        };
+      }
+
+      // A random token is the guest's receipt key: it lets the public page poll the order without
+      // requiring an account, and it is never guessable from the page id.
+      target.metadata = { ...target.metadata, loveToken: randomUUID() };
+    } else {
+      const buyer = await ensureSupabaseUser(uid!);
+      buyerEmail = buyer.email;
+    }
 
     // Free orders never contact a payment provider. An explicit unknown provider is still rejected.
     const provider: PaymentProviderId =
@@ -790,7 +1105,7 @@ export async function createCheckout(body: any, authorization?: string): Promise
       // Free products are granted directly. Free events never reach checkout.
       await insertOrder({
         id: orderId,
-        buyer_id: uid,
+        buyer_id: buyerId,
         status: 'paid',
         currency: target.currency,
         total_cents: 0,
@@ -800,7 +1115,7 @@ export async function createCheckout(body: any, authorization?: string): Promise
         fee_cents: 0,
         seller_cents: 0,
         provider,
-        metadata: { ...target.metadata, provider, buyerId: uid },
+        metadata: { ...target.metadata, provider, buyerId },
         paid_at: new Date().toISOString(),
       });
       await insertOrderItems(orderId, target.productLines.map(l => ({ ...l, platform_fee_cents: 0, creator_amount_cents: 0, currency: target.currency })));
@@ -812,8 +1127,12 @@ export async function createCheckout(body: any, authorization?: string): Promise
     // the creator ledger and become withdrawable when Stripe payouts return.
     assertProviderSupportsCurrency(provider, target.currency);
 
-    const fee = target.sellerId ? computeFee(target.amountMinor, platformFeeBps()) : target.amountMinor;
-    const sellerCents = target.amountMinor - fee;
+    const fee = target.sellerId
+      ? (target.feeMinor ?? computeFee(target.amountMinor, platformFeeBps()))
+      : target.amountMinor;
+    const sellerCents = target.sellerId
+      ? (target.sellerAmountMinor ?? target.amountMinor - fee)
+      : 0;
 
     // Monthly memberships are sold through a Paystack plan. Create/reuse it before the order so a
     // failure here never leaves a chargeable order without a matching plan.
@@ -833,7 +1152,7 @@ export async function createCheckout(body: any, authorization?: string): Promise
 
     await insertOrder({
       id: orderId,
-      buyer_id: uid,
+      buyer_id: buyerId,
       status: 'pending',
       currency: target.currency,
       total_cents: target.amountMinor,
@@ -843,7 +1162,7 @@ export async function createCheckout(body: any, authorization?: string): Promise
       fee_cents: fee,
       seller_cents: sellerCents,
       provider,
-      metadata: { ...target.metadata, provider, buyerId: uid },
+      metadata: { ...target.metadata, provider, buyerId },
       // Both providers collect into the platform account. Creator sales are credited to the
       // existing ledger and withdrawn through Stripe Connect; boosts are platform revenue.
       funds_held: !!target.sellerId,
@@ -857,7 +1176,7 @@ export async function createCheckout(body: any, authorization?: string): Promise
     if (paystackPlanCode && target.sellerId) {
       await upsertPendingCommunitySubscription({
         communityId: target.targetId,
-        memberId: uid,
+        memberId: buyerId,
         sellerId: target.sellerId,
         planCode: paystackPlanCode,
         currency: target.currency,
@@ -866,7 +1185,7 @@ export async function createCheckout(body: any, authorization?: string): Promise
       });
     }
 
-    if (provider === 'paystack' && !buyer?.email) {
+    if (provider === 'paystack' && !buyerEmail) {
       throw new CheckoutError(400, 'Add an email address to your profile to check out with Paystack');
     }
 
@@ -877,10 +1196,15 @@ export async function createCheckout(body: any, authorization?: string): Promise
       title: target.title,
       amountMinor: target.amountMinor,
       currency: target.currency,
-      buyerEmail: buyer?.email ?? '',
-      successUrl: successUrlFor(orderId, provider, target.returnPath),
+      buyerEmail: buyerEmail ?? '',
+      successUrl: successUrlFor(
+        orderId,
+        provider,
+        target.returnPath,
+        typeof target.metadata.loveToken === 'string' ? { loveToken: target.metadata.loveToken } : undefined,
+      ),
       cancelUrl: cancelUrlFor(target.returnPath),
-      metadata: { orderId, kind, targetId: target.targetId, buyerId: uid, provider },
+      metadata: { orderId, kind, targetId: target.targetId, buyerId, provider },
       paystackPlanCode,
     });
     await setOrderProviderReference(orderId, session.providerReference);
@@ -1052,6 +1376,56 @@ export async function getOrderStatus(orderId: string, authorization?: string): P
   }
 }
 
+/**
+ * Guest-safe status check for one Send Love contribution. The random `loveToken` stored on the
+ * order is the proof that the caller owns the receipt; the page id alone is not enough.
+ */
+export async function getLoveContributionStatus(orderId: string, token: string): Promise<PaymentResult> {
+  if (!UUID_RE.test(orderId) || typeof token !== 'string' || token.length < 20) {
+    return fail(400, 'Invalid contribution');
+  }
+
+  try {
+    const db = supabaseAdmin();
+    const { data: order, error } = await db
+      .from('orders')
+      .select('id, kind, status, provider, metadata, currency, total_cents, paid_at')
+      .eq('id', orderId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!order || order.kind !== 'love_contribution' || order.metadata?.loveToken !== token) {
+      return fail(404, 'Contribution not found');
+    }
+
+    if (order.status === 'pending') {
+      await reconcileOrder(orderId, order.provider, order.metadata).catch(e =>
+        console.error('Love contribution reconcile failed:', e),
+      );
+    }
+
+    const { data: current, error: currentError } = await db
+      .from('orders')
+      .select('status, paid_at, currency, total_cents')
+      .eq('id', orderId)
+      .single();
+    if (currentError) throw currentError;
+
+    return {
+      status: 200,
+      body: {
+        orderId,
+        pageId: order.metadata?.pageId ?? null,
+        status: current.status,
+        paidAt: current.paid_at,
+        currency: current.currency,
+        amountMinor: current.total_cents,
+      },
+    };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
 async function reconcileOrder(
   orderId: string,
   provider: string,
@@ -1139,6 +1513,10 @@ export async function handlePaystackWebhook(
       await setPaystackSubscriptionStatus(data, 'non-renewing');
     } else if (event.event === 'subscription.disable') {
       await handlePaystackSubscriptionDisabled(data);
+    } else if (event.event === 'refund.processed' || event.event === 'refund.failed') {
+      await handlePaystackRefundEvent(event.event, data);
+    } else if (event.event === 'transfer.success' || event.event === 'transfer.failed' || event.event === 'transfer.reversed') {
+      await handlePaystackTransferEvent(event.event, data);
     }
 
     await markEventProcessed(eventRecordId);
@@ -1148,6 +1526,65 @@ export async function handlePaystackWebhook(
     await markEventError(eventRecordId, e).catch(markError => console.error('Could not flag webhook event:', markError));
     return fail(500, 'Could not process event');
   }
+}
+
+/**
+ * A refund that Paystack could not complete after accepting it: release the reserved creator share
+ * and restore the buyer's entitlement. A completed refund is normally already settled synchronously.
+ */
+async function handlePaystackRefundEvent(event: string, data: any): Promise<void> {
+  const providerRefundId = data?.id != null ? String(data.id) : null;
+  if (!providerRefundId) return;
+
+  const { data: refund, error } = await supabaseAdmin()
+    .from('order_refunds')
+    .select('id, status')
+    .eq('provider_refund_id', providerRefundId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!refund) return;
+
+  if (event === 'refund.failed') {
+    const reason = typeof data?.reason === 'string' ? data.reason : 'Paystack could not complete the refund';
+    const { error: failError } = await supabaseAdmin().rpc('fail_creator_refund', {
+      p_refund_id: refund.id,
+      p_reason: reason,
+    });
+    if (failError) throw failError;
+    return;
+  }
+
+  const { error: settleError } = await supabaseAdmin().rpc('settle_creator_refund', {
+    p_refund_id: refund.id,
+    p_provider_refund_id: providerRefundId,
+  });
+  if (settleError) throw settleError;
+}
+
+/** Settles a payout once Paystack reports the transfer result. */
+async function handlePaystackTransferEvent(event: string, data: any): Promise<void> {
+  const reference = typeof data?.reference === 'string' ? data.reference : null;
+  if (!reference || !UUID_RE.test(reference)) return;
+
+  const transferCode =
+    typeof data?.transfer_code === 'string'
+      ? data.transfer_code
+      : typeof data?.id === 'number'
+        ? String(data.id)
+        : null;
+  const failed = event === 'transfer.failed' || event === 'transfer.reversed';
+
+  const { error } = await supabaseAdmin().rpc('settle_creator_payout', {
+    p_payout_id: reference,
+    p_status: failed ? 'failed' : 'paid',
+    p_transfer_id: transferCode,
+    p_failure_reason: failed
+      ? typeof data?.reason === 'string'
+        ? data.reason
+        : 'Paystack could not complete the transfer'
+      : null,
+  });
+  if (error) throw error;
 }
 
 function paystackSubscriptionCode(data: any): string | null {
@@ -1788,7 +2225,7 @@ async function fulfilOrder(
 async function grantOrder(orderId: string): Promise<void> {
   const { data: order, error } = await supabaseAdmin()
     .from('orders')
-    .select('id, kind, buyer_id, target_id, total_cents, currency, metadata, seller_id, seller_cents, funds_held')
+    .select('id, kind, buyer_id, target_id, total_cents, currency, metadata, seller_id, seller_cents, fee_cents, funds_held')
     .eq('id', orderId)
     .single();
   if (error) throw error;
@@ -1808,7 +2245,42 @@ async function grantOrder(orderId: string): Promise<void> {
     await grantProductPromotion(order);
   } else if (order.kind === 'community_membership') {
     await grantCommunityMembership(order);
+  } else if (order.kind === 'love_contribution') {
+    await grantLoveContribution(order);
   }
+}
+
+/**
+ * Records a paid Send Love contribution. The ledger credit already happened in
+ * `creditCreatorEarnings`; this row is the public activity entry and the idempotency key is the
+ * order id, so a retried webhook cannot create a second contribution.
+ */
+async function grantLoveContribution(order: OrderRow): Promise<void> {
+  const metadata = order.metadata ?? {};
+  const pageId = typeof metadata.pageId === 'string' ? metadata.pageId : '';
+  const amountCents = Number(metadata.contributionAmountMinor);
+  const email = typeof metadata.contributorEmail === 'string' ? metadata.contributorEmail : '';
+  if (!UUID_RE.test(pageId) || !Number.isSafeInteger(amountCents) || amountCents <= 0 || !email) {
+    throw new Error(`Send Love order ${order.id} is missing contribution details`);
+  }
+
+  const { error } = await supabaseAdmin().from('love_contributions').insert({
+    page_id: pageId,
+    order_id: order.id,
+    contributor_id: typeof metadata.contributorId === 'string' ? metadata.contributorId : null,
+    buyer_id: order.buyer_id,
+    contributor_name: String(metadata.contributorName ?? 'A friend').slice(0, 120),
+    contributor_email: email,
+    contributor_phone: typeof metadata.contributorPhone === 'string' ? metadata.contributorPhone : null,
+    amount_cents: amountCents,
+    fee_cents: Math.max(0, Number(order.fee_cents) || 0),
+    // Progress counts what the beneficiary actually receives, never the giver's gross total.
+    net_cents: Math.max(0, Number(order.seller_cents) || 0),
+    currency: order.currency,
+    message: typeof metadata.message === 'string' ? metadata.message : null,
+    anonymous: metadata.anonymous === true,
+  });
+  if (error && error.code !== '23505') throw error; // 23505 = already recorded
 }
 
 /** Credits the seller's platform balance for a paid, platform-held order. */
@@ -1885,6 +2357,7 @@ type OrderRow = {
   metadata?: any;
   seller_id?: string | null;
   seller_cents?: number;
+  fee_cents?: number;
   funds_held?: boolean;
 };
 
@@ -2047,7 +2520,7 @@ export async function getCreatorBalance(authorization?: string): Promise<Payment
 
   try {
     const db = supabaseAdmin();
-    const [balanceRes, payoutRes, earningRes] = await Promise.all([
+    const [balanceRes, payoutRes, earningRes, accountRes] = await Promise.all([
       db.rpc('creator_balance_for', { p_creator: uid }),
       db
         .from('creator_payouts')
@@ -2062,19 +2535,28 @@ export async function getCreatorBalance(authorization?: string): Promise<Payment
         .eq('kind', 'sale')
         .order('created_at', { ascending: false })
         .limit(20),
+      db
+        .from('creator_accounts')
+        .select('provider, bank_code, account_name, account_last4, payouts_enabled, transfer_recipient_code')
+        .eq('user_id', uid)
+        .maybeSingle(),
     ]);
     if (balanceRes.error) throw balanceRes.error;
     if (payoutRes.error) throw payoutRes.error;
     if (earningRes.error) throw earningRes.error;
+    if (accountRes.error) throw accountRes.error;
 
-    // Every currency the creator has been paid in. Withdrawals are paused while Stripe payouts are
-    // "coming soon", so balances are reported but marked non-withdrawable for now.
+    // Naira is the payout currency. USD balances from the legacy Stripe adapter stay visible but
+    // are not withdrawable through this deployment.
+    const payoutsPaused = PAYOUTS_COMING_SOON;
     const balances = (balanceRes.data ?? []).map((r: any) => ({
       currency: String(r.currency),
-      availableCents: Number(r.available_cents ?? 0),
-      pendingCents: Number(r.pending_cents ?? 0),
+      // A refund covered by still-clearing sales can make the raw available figure negative. Show
+      // zero rather than a negative wallet; the payout RPC still enforces the true balance.
+      availableCents: Math.max(0, Number(r.available_cents ?? 0)),
+      pendingCents: Math.max(0, Number(r.pending_cents ?? 0)),
       lifetimeCents: Number(r.lifetime_cents ?? 0),
-      withdrawable: false,
+      withdrawable: !payoutsPaused && String(r.currency).toUpperCase() === 'NGN',
     }));
     // Naira led every Paystack sale, so it headlines the balance. USD covers older Stripe sales.
     const headlineCurrency = pickHeadlineCurrency(
@@ -2185,10 +2667,20 @@ export async function getCreatorBalance(authorization?: string): Promise<Payment
         pendingCents: row?.pendingCents ?? 0,
         lifetimeCents: row?.lifetimeCents ?? 0,
         balances,
-        withdrawableCurrencies: PAYOUTS_COMING_SOON ? [] : [STRIPE_CURRENCY],
+        withdrawableCurrencies: PAYOUTS_COMING_SOON ? [] : ['NGN'],
         payoutsComingSoon: PAYOUTS_COMING_SOON,
         holdDays: payoutHoldDays(),
-        minWithdrawalCents: MIN_WITHDRAWAL_CENTS,
+        minWithdrawalCents: MIN_WITHDRAWAL_CENTS.NGN,
+        payoutAccount: accountRes.data
+          ? {
+              provider: accountRes.data.provider,
+              bankCode: accountRes.data.bank_code,
+              accountName: accountRes.data.account_name,
+              accountLast4: accountRes.data.account_last4,
+              payoutsEnabled: !!accountRes.data.payouts_enabled,
+              ready: accountRes.data.provider === 'paystack' && !!accountRes.data.transfer_recipient_code,
+            }
+          : null,
         payouts: payoutRes.data ?? [],
         earnings,
       },
@@ -2200,43 +2692,51 @@ export async function getCreatorBalance(authorization?: string): Promise<Payment
 }
 
 /**
- * Withdraws from the creator's platform balance to their connected Stripe account. The balance is
- * reserved in Postgres before the transfer, so two requests can't spend the same funds.
+ * Withdraws from the creator's Kith balance to their Paystack bank account. The balance is reserved
+ * in Postgres before the transfer, so two requests can't spend the same funds. A transfer that
+ * Paystack accepts but has not completed yet stays `pending` and is settled by the transfer webhook.
  */
 export async function requestWithdrawal(body: any, authorization?: string): Promise<PaymentResult> {
   const uid = await uidFromAuthHeader(authorization);
   if (!uid) return fail(401, 'Sign in required');
   if (PAYOUTS_COMING_SOON) return fail(503, PAYOUTS_COMING_SOON_MESSAGE);
 
+  const currency = (typeof body?.currency === 'string' ? body.currency.toUpperCase() : 'NGN') as 'NGN' | 'USD';
+  if (currency !== 'NGN') return fail(400, 'Payouts are available in naira only right now');
+
   const amountCents = Number(body?.amountCents);
   if (!Number.isInteger(amountCents) || amountCents <= 0) return fail(400, 'Enter a valid amount');
-  if (amountCents < MIN_WITHDRAWAL_CENTS) {
-    return fail(400, `The minimum withdrawal is $${(MIN_WITHDRAWAL_CENTS / 100).toFixed(2)}`);
+  const minimum = MIN_WITHDRAWAL_CENTS[currency];
+  if (amountCents < minimum) {
+    return fail(400, `The minimum withdrawal is ${moneyLabel(minimum, currency)}`);
   }
 
   const db = supabaseAdmin();
   try {
     const { data: account, error: accountError } = await db
       .from('creator_accounts')
-      .select('provider, provider_account_id, payouts_enabled')
+      .select('provider, payouts_enabled, transfer_recipient_code')
       .eq('user_id', uid)
       .maybeSingle();
     if (accountError) throw accountError;
-    if (!account || account.provider !== 'stripe' || !account.payouts_enabled) {
-      throw new CheckoutError(400, 'Finish payout setup before withdrawing');
+    if (!account || account.provider !== 'paystack' || !account.payouts_enabled) {
+      throw new CheckoutError(400, 'Add your bank details before withdrawing');
+    }
+    if (!account.transfer_recipient_code) {
+      throw new CheckoutError(400, 'Re-enter your bank details to finish payout setup');
     }
 
     const { data: balances, error: balanceError } = await db.rpc('creator_balance_for', { p_creator: uid });
     if (balanceError) throw balanceError;
-    const available = Number((balances ?? []).find((r: any) => r.currency === STRIPE_CURRENCY)?.available_cents ?? 0);
+    const available = Number((balances ?? []).find((r: any) => r.currency === currency)?.available_cents ?? 0);
     if (available < amountCents) {
-      throw new CheckoutError(400, `You can withdraw up to $${(available / 100).toFixed(2)} right now`);
+      throw new CheckoutError(400, `You can withdraw up to ${moneyLabel(Math.max(available, 0), currency)} right now`);
     }
 
     const { data: payoutId, error: reserveError } = await db.rpc('request_creator_payout', {
       p_creator: uid,
       p_amount_cents: amountCents,
-      p_currency: STRIPE_CURRENCY,
+      p_currency: currency,
     });
     if (reserveError) {
       if (/insufficient balance/i.test(reserveError.message)) {
@@ -2245,14 +2745,13 @@ export async function requestWithdrawal(body: any, authorization?: string): Prom
       throw reserveError;
     }
 
-    let transfer: Stripe.Transfer;
+    let transfer: paystack.PaystackTransfer;
     try {
-      transfer = await stripeApi.createTransfer({
-        accountId: account.provider_account_id,
+      transfer = await paystack.initiateTransfer({
+        recipientCode: account.transfer_recipient_code,
         amountMinor: amountCents,
-        currency: STRIPE_CURRENCY,
-        payoutId: String(payoutId),
-        creatorId: uid,
+        reference: String(payoutId),
+        reason: 'Kith creator payout',
       });
     } catch (e) {
       // The transfer never happened, so release the reserved balance.
@@ -2263,38 +2762,73 @@ export async function requestWithdrawal(body: any, authorization?: string): Prom
         p_failure_reason: reason,
       });
       if (settleError) console.error('Could not release failed payout', payoutId, settleError);
-      if (e instanceof Stripe.errors.StripeError && /insufficient available funds/i.test(e.message)) {
-        throw new CheckoutError(409, 'Your earnings are still clearing with Stripe. Try again in a day or two.');
-      }
       throw e;
     }
 
-    // The money moved. If this write fails, the transfer.created webhook settles it later; never
-    // reverse the balance here, or the seller would be credited twice.
-    const { error: settleError } = await db.rpc('settle_creator_payout', {
-      p_payout_id: payoutId,
-      p_status: 'paid',
-      p_transfer_id: transfer.id,
-    });
-    if (settleError) console.error('Could not settle payout', payoutId, settleError);
+    const providerStatus = String(transfer.status ?? '').toLowerCase();
+    if (providerStatus === 'failed' || providerStatus === 'reversed') {
+      const { error: settleError } = await db.rpc('settle_creator_payout', {
+        p_payout_id: payoutId,
+        p_status: 'failed',
+        p_failure_reason: 'Paystack could not complete the transfer',
+      });
+      if (settleError) console.error('Could not release failed payout', payoutId, settleError);
+      throw new CheckoutError(502, 'Paystack could not complete the transfer. Try again in a moment.');
+    }
+
+    if (providerStatus === 'success') {
+      // The money moved. If this write fails, the transfer webhook settles it later; never reverse
+      // the balance here, or the seller would be credited twice.
+      const { error: settleError } = await db.rpc('settle_creator_payout', {
+        p_payout_id: payoutId,
+        p_status: 'paid',
+        p_transfer_id: transfer.transfer_code,
+      });
+      if (settleError) console.error('Could not settle payout', payoutId, settleError);
+      return {
+        status: 200,
+        body: { payoutId, status: 'paid', amountCents, currency },
+      };
+    }
+
+    // Pending or awaiting OTP approval: keep the reserved balance and let the webhook finish it.
+    const { error: referenceError } = await db
+      .from('creator_payouts')
+      .update({ provider_transfer_id: transfer.transfer_code })
+      .eq('id', payoutId);
+    if (referenceError) console.error('Could not store transfer reference', payoutId, referenceError);
 
     return {
-      status: 200,
-      body: { payoutId, status: 'paid', amountCents, currency: STRIPE_CURRENCY },
+      status: 202,
+      body: {
+        payoutId,
+        status: providerStatus === 'otp' ? 'awaiting_approval' : 'pending',
+        amountCents,
+        currency,
+        message:
+          providerStatus === 'otp'
+            ? 'Paystack needs to approve this transfer. It will arrive once approved.'
+            : 'Your transfer is on its way. It usually arrives within a few minutes.',
+      },
     };
   } catch (e) {
-    if (isMissingRpc(e)) return fail(503, 'Creator balances are not set up yet. Apply the latest database migration.');
+    if (isMissingRpc(e)) return fail(503, 'Payouts are not set up yet. Apply the latest database migration.');
     return failure(e);
   }
 }
 
-// Paystack payout onboarding (dormant). Stripe Connect is the active path. See startConnectOnboarding.
+/**
+ * Saves the creator's Nigerian bank account. Creates a Paystack subaccount (kept for future split
+ * payments) and a transfer recipient (used to withdraw), then stores only the account name and last
+ * four digits. Re-submitting is allowed and replaces the destination.
+ */
 export async function createPayoutAccount(body: any, authorization?: string): Promise<PaymentResult> {
   const uid = await uidFromAuthHeader(authorization);
   if (!uid) return fail(401, 'Sign in required');
+  if (PAYOUTS_COMING_SOON) return fail(503, PAYOUTS_COMING_SOON_MESSAGE);
   const bankCode = typeof body?.bankCode === 'string' ? body.bankCode.trim() : '';
   const accountNumber = typeof body?.accountNumber === 'string' ? body.accountNumber.trim() : '';
-  if (!/^\d{3,10}$/.test(bankCode) || !/^\d{10}$/.test(accountNumber)) {
+  if (!/^\d{2,10}$/.test(bankCode) || !/^\d{10}$/.test(accountNumber)) {
     return fail(400, 'Enter a valid bank and 10-digit account number');
   }
 
@@ -2302,45 +2836,309 @@ export async function createPayoutAccount(body: any, authorization?: string): Pr
   try {
     const { data: existing, error: existingError } = await db
       .from('creator_accounts')
-      .select('bank_code, account_name, account_last4')
+      .select('provider, provider_account_id, transfer_recipient_code')
       .eq('user_id', uid)
       .maybeSingle();
     if (existingError) throw existingError;
-    if (existing) return { status: 200, body: { payoutAccount: toPayoutSummary(existing) } };
+    if (existing && existing.provider !== 'paystack') {
+      return fail(409, 'Your payout account uses a different provider. Contact support to change it.');
+    }
 
-    const { data: user, error: userError } = await db.from('users').select('display_name, username').eq('id', uid).maybeSingle();
+    const { data: user, error: userError } = await db
+      .from('users')
+      .select('display_name, username')
+      .eq('id', uid)
+      .maybeSingle();
     if (userError) throw userError;
 
     const resolved = await paystack.resolveBankAccount(accountNumber, bankCode);
-    const subaccount = await paystack.createSubaccount({
-      businessName: user?.display_name || user?.username || resolved.account_name,
-      bankCode,
+    const businessName = user?.display_name || user?.username || resolved.account_name;
+
+    let providerAccountId = existing?.provider_account_id ?? null;
+    if (!providerAccountId) {
+      const subaccount = await paystack.createSubaccount({
+        businessName,
+        bankCode,
+        accountNumber,
+        percentageCharge: platformFeeBps() / 100,
+      });
+      providerAccountId = subaccount.subaccount_code;
+    }
+
+    const recipient = await paystack.createTransferRecipient({
+      name: resolved.account_name || businessName,
       accountNumber,
-      percentageCharge: platformFeeBps() / 100,
+      bankCode,
+      description: `Kith creator payout · ${uid.slice(0, 12)}`,
     });
 
     const row = {
       user_id: uid,
       provider: 'paystack',
-      provider_account_id: subaccount.subaccount_code,
+      provider_account_id: providerAccountId,
       country: 'NG',
       bank_code: bankCode,
       account_name: resolved.account_name,
       account_last4: accountNumber.slice(-4),
+      transfer_recipient_code: recipient.recipient_code,
       details_submitted: true,
       charges_enabled: true,
       payouts_enabled: true,
+      updated_at: new Date().toISOString(),
     };
-    const { data, error } = await db.from('creator_accounts').insert(row).select('bank_code, account_name, account_last4').single();
+    const { data, error } = await db
+      .from('creator_accounts')
+      .upsert(row, { onConflict: 'user_id' })
+      .select('bank_code, account_name, account_last4, provider, payouts_enabled, transfer_recipient_code')
+      .single();
     if (error) throw error;
     return { status: 200, body: { payoutAccount: toPayoutSummary(data) } };
   } catch (e) {
+    if (isMissingColumn(e)) return fail(503, 'Payout setup is not ready yet. Apply the latest database migration.');
     return failure(e);
   }
 }
 
-function toPayoutSummary(row: { bank_code: string | null; account_name: string | null; account_last4: string | null }) {
-  return { bankCode: row.bank_code, accountName: row.account_name, accountLast4: row.account_last4 };
+function moneyLabel(minor: number, currency: string): string {
+  const amount = (Number.isFinite(minor) ? minor : 0) / 100;
+  const digits = Number.isInteger(amount) ? 0 : 2;
+  try {
+    return new Intl.NumberFormat('en-NG', {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    }).format(amount);
+  } catch {
+    return `${currency} ${amount.toFixed(digits)}`;
+  }
+}
+
+function toPayoutSummary(row: {
+  bank_code: string | null;
+  account_name: string | null;
+  account_last4: string | null;
+  provider?: string;
+  payouts_enabled?: boolean;
+  transfer_recipient_code?: string | null;
+}) {
+  return {
+    bankCode: row.bank_code,
+    accountName: row.account_name,
+    accountLast4: row.account_last4,
+    provider: row.provider ?? 'paystack',
+    payoutsEnabled: row.payouts_enabled ?? true,
+    ready: !!(row.transfer_recipient_code ?? row.account_last4),
+  };
+}
+
+
+/**
+ * Splits a buyer-facing refund across the creator's share. The platform keeps its fee, so a partial
+ * refund debits the creator proportionally. A refund of everything still remaining uses the exact
+ * remaining creator share, which avoids rounding drift on the last instalment.
+ */
+export function refundCreatorDebit(
+  creatorAmountCents: number,
+  unitPriceCents: number,
+  amountCents: number,
+  remainingCents: number,
+): number {
+  if (creatorAmountCents <= 0 || unitPriceCents <= 0 || amountCents <= 0) return 0;
+  if (amountCents >= remainingCents) return creatorAmountCents;
+  return Math.min(creatorAmountCents, Math.floor((creatorAmountCents * amountCents) / unitPriceCents));
+}
+
+const REFUND_REASONS = new Set([
+  'damaged',
+  'not_as_described',
+  'not_received',
+  'duplicate',
+  'changed_mind',
+  'other',
+]);
+
+/**
+ * Refunds one item, or every item in an order when the signed-in creator owns all of them. The
+ * creator share is reserved and debited atomically before Paystack is called; a provider failure
+ * releases it. Partial refunds are supported per item.
+ */
+export async function createRefund(body: any, authorization?: string): Promise<PaymentResult> {
+  const uid = await uidFromAuthHeader(authorization);
+  if (!uid) return fail(401, 'Sign in required');
+
+  const orderId = typeof body?.orderId === 'string' ? body.orderId : '';
+  const orderItemId = typeof body?.orderItemId === 'string' ? body.orderItemId : null;
+  if (!UUID_RE.test(orderId)) return fail(400, 'Choose an order to refund');
+  if (orderItemId && !UUID_RE.test(orderItemId)) return fail(400, 'Choose an item to refund');
+
+  const reason = REFUND_REASONS.has(body?.reason) ? String(body.reason) : 'other';
+  const note = typeof body?.note === 'string' ? body.note.trim().slice(0, 400) : '';
+  const requested =
+    body?.amountCents === undefined || body?.amountCents === null ? null : Number(body.amountCents);
+  if (requested !== null && (!Number.isInteger(requested) || requested <= 0)) {
+    return fail(400, 'Enter a valid refund amount');
+  }
+  if (!orderItemId && requested !== null) {
+    return fail(400, 'Choose an item to refund a partial amount');
+  }
+
+  try {
+    const db = supabaseAdmin();
+    const { data: order, error: orderError } = await db
+      .from('orders')
+      .select('id, buyer_id, status, currency, total_cents, provider, provider_transaction_id')
+      .eq('id', orderId)
+      .maybeSingle();
+    if (orderError) throw orderError;
+    if (!order) return fail(404, 'Order not found');
+    if (order.provider !== 'paystack') {
+      return fail(400, 'Refunds are available for Paystack payments only right now');
+    }
+    if (order.status !== 'paid' && order.status !== 'partially_refunded') {
+      return fail(400, 'Only paid orders can be refunded');
+    }
+
+    let itemQuery = db
+      .from('order_items')
+      .select('id, order_id, product_id, creator_id, unit_price_cents, platform_fee_cents, creator_amount_cents, currency')
+      .eq('order_id', orderId);
+    if (orderItemId) itemQuery = itemQuery.eq('id', orderItemId);
+    const { data: items, error: itemsError } = await itemQuery;
+    if (itemsError) throw itemsError;
+    if (!items || items.length === 0) return fail(404, 'Order item not found');
+
+    // A full-order refund is only allowed when the creator owns every line. Otherwise the caller
+    // must pick the item they actually sold.
+    if (!orderItemId && items.some(item => item.creator_id !== uid)) {
+      return fail(403, 'This order includes items from another creator. Refund your item instead.');
+    }
+    if (orderItemId && items[0].creator_id !== uid) {
+      return fail(403, 'You can only refund your own sales');
+    }
+
+    const refunds: Array<{
+      id: string;
+      orderItemId: string;
+      amountCents: number;
+      creatorAmountCents: number;
+      status: string;
+      providerRefundId: string | null;
+      productId: string;
+    }> = [];
+
+    for (const item of items) {
+      const { data: previous, error: previousError } = await db
+        .from('order_refunds')
+        .select('amount_cents, creator_amount_cents, status')
+        .eq('order_item_id', item.id)
+        .in('status', ['pending', 'succeeded']);
+      if (previousError) throw previousError;
+
+      const refunded = (previous ?? []).reduce((sum, row) => sum + Number(row.amount_cents ?? 0), 0);
+      const creatorRefunded = (previous ?? []).reduce(
+        (sum, row) => sum + Number(row.creator_amount_cents ?? 0),
+        0,
+      );
+      const remaining = item.unit_price_cents - refunded;
+      if (remaining <= 0) {
+        if (orderItemId) return fail(400, 'This item has already been fully refunded');
+        continue;
+      }
+
+      const amount = requested === null ? remaining : requested;
+      if (amount > remaining) {
+        return fail(400, `You can refund up to ${moneyLabel(remaining, order.currency)} on this item`);
+      }
+      const creatorRemaining = Math.max(0, item.creator_amount_cents - creatorRefunded);
+      const creatorDebit = refundCreatorDebit(
+        creatorRemaining,
+        item.unit_price_cents,
+        amount,
+        remaining,
+      );
+
+      const { data: refundId, error: reserveError } = await db.rpc('request_creator_refund', {
+        p_creator: uid,
+        p_order: orderId,
+        p_item: item.id,
+        p_amount_cents: amount,
+        p_creator_amount_cents: creatorDebit,
+        p_reason: reason,
+        p_note: note,
+      });
+      if (reserveError) {
+        if (/insufficient available balance/i.test(reserveError.message)) {
+          throw new CheckoutError(
+            400,
+            'Your available balance cannot cover this refund yet. Refund again once your earnings clear.',
+          );
+        }
+        if (/already been fully refunded/i.test(reserveError.message)) {
+          throw new CheckoutError(400, 'This item has already been fully refunded');
+        }
+        throw reserveError;
+      }
+
+      let providerRefund: paystack.PaystackRefund;
+      try {
+        providerRefund = await paystack.refundTransaction({
+          transaction: order.provider_transaction_id || order.id,
+          amountMinor: amount,
+          merchantNote: `Kith refund · ${reason}`,
+          customerNote: note || undefined,
+        });
+      } catch (e) {
+        const message = e instanceof Error ? e.message : 'Paystack could not process the refund';
+        await db.rpc('fail_creator_refund', { p_refund_id: refundId, p_reason: message });
+        throw e;
+      }
+
+      const providerStatus = String(providerRefund?.status ?? '').toLowerCase();
+      const providerRefundId =
+        providerRefund?.id !== undefined && providerRefund?.id !== null
+          ? String(providerRefund.id)
+          : null;
+
+      if (providerStatus === 'failed' || providerStatus === 'reversed') {
+        await db.rpc('fail_creator_refund', {
+          p_refund_id: refundId,
+          p_reason: 'Paystack rejected the refund',
+        });
+        throw new CheckoutError(502, 'Paystack could not process the refund. Try again in a moment.');
+      }
+
+      // Accepted refunds are settled immediately so the buyer's access and the order status update.
+      // A later `refund.failed` webhook reverses the ledger entry if Paystack cannot complete it.
+      const { error: settleError } = await db.rpc('settle_creator_refund', {
+        p_refund_id: refundId,
+        p_provider_refund_id: providerRefundId,
+      });
+      if (settleError) throw settleError;
+
+      refunds.push({
+        id: String(refundId),
+        orderItemId: item.id,
+        amountCents: amount,
+        creatorAmountCents: creatorDebit,
+        status: 'succeeded',
+        providerRefundId,
+        productId: item.product_id,
+      });
+    }
+
+    const { data: updatedOrder } = await db.from('orders').select('status').eq('id', orderId).maybeSingle();
+    return {
+      status: 200,
+      body: {
+        refunds,
+        refundedCents: refunds.reduce((sum, r) => sum + r.amountCents, 0),
+        orderStatus: updatedOrder?.status ?? order.status,
+      },
+    };
+  } catch (e) {
+    return failure(e);
+  }
 }
 
 /**
@@ -2353,4 +3151,5 @@ export const __testing = {
   priceTarget,
   parseCommunityFee,
   payoutHoldDays,
+  refundCreatorDebit,
 };

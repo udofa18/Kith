@@ -181,6 +181,12 @@ export default function CheckoutButtons({
         </button>
       )}
 
+      {options && !options.free && options.feePayer === 'buyer' && (options.feeMinor ?? 0) > 0 ? (
+        <p className="text-[11px] leading-relaxed text-muted-foreground">
+          Total includes {formatPrice(options.feeMinor ?? 0, options.currency)} platform fee.
+        </p>
+      ) : null}
+
       {sellerNotReady ? (
         <p className="text-[11px] leading-relaxed text-muted-foreground">
           The seller is still finishing payout setup. Check back shortly.

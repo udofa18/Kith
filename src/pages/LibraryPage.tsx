@@ -12,6 +12,7 @@ interface PurchaseRow {
   created_at: string;
   products: {
     title: string;
+    slug: string | null;
     product_type: string | null;
     cover_url: string | null;
     creator_name: string | null;
@@ -38,7 +39,7 @@ export default function LibraryPage() {
     if (!supabase) return;
     const { data, error } = await supabase
       .from('purchases')
-      .select('id, product_id, price_cents, created_at, products(title, product_type, cover_url, creator_name, currency)')
+      .select('id, product_id, price_cents, created_at, products(title, slug, product_type, cover_url, creator_name, currency)')
       .eq('status', 'completed')
       .order('created_at', { ascending: false });
     if (!error) setPurchases((data as unknown as PurchaseRow[]) ?? []);
@@ -129,7 +130,7 @@ export default function LibraryPage() {
                 )}
               </div>
               <div className="p-4 space-y-3">
-                <Link to={`/products/${p.product_id}`} className="block space-y-1">
+                <Link to={`/products/${p.products?.slug || p.product_id}`} className="block space-y-1">
                   <p className="font-semibold truncate">{p.products?.title ?? 'Untitled product'}</p>
                   <p className="text-xs text-[var(--ds-muted-foreground)] truncate">
                     {p.products?.creator_name ?? 'Creator'}

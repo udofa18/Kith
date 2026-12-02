@@ -21,6 +21,7 @@ import {
   createCheckout,
   getCheckoutOptions,
   getOrderStatus,
+  getLoveContributionStatus,
   cancelCommunityMembership,
   handlePaystackWebhook,
   handleStripeWebhook,
@@ -28,8 +29,15 @@ import {
   getConnectStatus,
   getCreatorBalance,
   requestWithdrawal,
+  createRefund,
 } from './payments.js';
 import { createDownloadUrl } from './downloads.js';
+import {
+  getLovePage,
+  getMyLovePages,
+  hideLoveContribution,
+  saveLovePage,
+} from './love.js';
 import {
   getCommunityPaidMembers,
   getMyMemberships,
@@ -251,9 +259,38 @@ export function createApiApp() {
     const { status, body } = await requestWithdrawal(req.body, req.headers.authorization);
     res.status(status).json(body);
   });
+  app.post('/api/payments/refund', async (req, res) => {
+    const { status, body } = await createRefund(req.body, req.headers.authorization);
+    res.status(status).json(body);
+  });
   app.get('/api/payments/order', async (req, res) => {
     const id = typeof req.query.id === 'string' ? req.query.id : '';
     const { status, body } = await getOrderStatus(id, req.headers.authorization);
+    res.status(status).json(body);
+  });
+
+  // Send Love: public page reads and guest-safe contribution status.
+  app.get('/api/love/page', async (req, res) => {
+    const id = typeof req.query.id === 'string' ? req.query.id : '';
+    const { status, body } = await getLovePage(id, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.get('/api/love/mine', async (req, res) => {
+    const { status, body } = await getMyLovePages(req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/love/save', async (req, res) => {
+    const { status, body } = await saveLovePage(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/love/hide-contribution', async (req, res) => {
+    const { status, body } = await hideLoveContribution(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.get('/api/love/status', async (req, res) => {
+    const order = typeof req.query.order === 'string' ? req.query.order : '';
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const { status, body } = await getLoveContributionStatus(order, token);
     res.status(status).json(body);
   });
   app.post('/api/payments/cancel-membership', async (req, res) => {

@@ -7,10 +7,12 @@ import {
   updateDoc, 
   deleteDoc, 
   doc, 
-  addDoc, 
-  serverTimestamp 
+  addDoc
 } from 'firebase/firestore';
 import { db, auth, OperationType, handleFirestoreError } from '../firebase';
+import { supabase } from '../supabase';
+import { makeProductSlug } from '../lib/marketplace';
+import { formatPrice } from '../lib/payments';
 import { 
   ShieldCheck, 
   Users, 
@@ -49,6 +51,29 @@ import {
   Bar,
   Cell
 } from 'recharts';
+
+/** Admin dashboard shape for a product row, keeping the existing table and modal markup intact. */
+function rowToAdminProduct(row: any) {
+  return {
+    id: row.id,
+    title: row.title ?? 'Untitled product',
+    description: row.description ?? '',
+    price: Number(row.price_cents ?? 0) / 100,
+    priceCents: Number(row.price_cents ?? 0),
+    currency: row.currency ?? 'NGN',
+    productType: row.product_type,
+    creatorUid: row.creator_uid,
+    creatorName: row.creator_name,
+    category: row.category,
+    salesCount: Number(row.sales_count ?? 0),
+    avgRating: Number(row.rating_avg ?? 0),
+    reviewCount: Number(row.rating_count ?? 0),
+    previewImage: row.cover_url,
+    status: row.status === 'published' ? 'active' : row.status,
+    isFeatured: !!row.promoted_until && new Date(row.promoted_until) > new Date(),
+    createdAt: row.created_at,
+  };
+}
 
 export default function AdminPage({ user }: { user?: any }) {
   const [activeTab, setActiveTab] = useState<'overview' | 'users' | 'marketplace' | 'events' | 'bounties' | 'reports'>('overview');
@@ -96,12 +121,24 @@ export default function AdminPage({ user }: { user?: any }) {
       console.error(err);
     });
 
-    // 2. Products list
-    const unsubProducts = onSnapshot(query(collection(db, 'products'), orderBy('createdAt', 'desc')), (snap) => {
-      setProducts(snap.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-    }, (err) => {
-      console.error(err);
-    });
+    // 2. Products list. Listings live in Supabase now, so this is a one-shot read rather than a
+    // Firestore listener. The rows are mapped to the shape this dashboard already renders.
+    const loadProducts = () => {
+      if (!supabase) return;
+      supabase
+        .from('products')
+        .select('id, title, description, price_cents, currency, product_type, creator_uid, creator_name, category, sales_count, rating_avg, rating_count, cover_url, status, promoted_until, created_at')
+        .order('created_at', { ascending: false })
+        .then(({ data, error }) => {
+          if (error) {
+            console.error(error);
+            return;
+          }
+          setProducts((data ?? []).map(rowToAdminProduct));
+        });
+    };
+    loadProducts();
+    const unsubProducts = () => {};
 
     // 3. Events list
     const unsubEvents = onSnapshot(query(collection(db, 'events'), orderBy('createdAt', 'desc')), (snap) => {
@@ -209,10 +246,36 @@ export default function AdminPage({ user }: { user?: any }) {
   // Marketplace Management
   const handleUpdateProduct = async (prodId: string, updates: any) => {
     try {
-      await updateDoc(doc(db, 'products', prodId), updates);
+      if (!supabase) throw new Error('Supabase is not configured');
+      const patch: Record<string, unknown> = {};
+      if ('price' in updates) {
+        const existing = products.find(p => p.id === prodId);
+        const currency = existing?.currency === 'USD' ? 'USD' : 'NGN';
+        patch.price_cents = Math.max(0, Math.round(Number(updates.price || 0) * 100));
+        patch.currency = currency;
+      }
+      if ('status' in updates) {
+        patch.status =
+          updates.status === 'active'
+            ? 'published'
+            : updates.status === 'suspended'
+              ? 'paused'
+              : updates.status;
+      }
+      if ('isFeatured' in updates) {
+        // Featuring an asset puts it on the promoted rail for a week.
+        patch.promoted_until = updates.isFeatured
+          ? new Date(Date.now() + 7 * 86_400_000).toISOString()
+          : null;
+      }
+      const { error } = await supabase.from('products').update(patch).eq('id', prodId);
+      if (error) throw error;
       toast.success('Product updated successfully');
+      setProducts(prev =>
+        prev.map(p => (p.id === prodId ? { ...p, ...updates, priceCents: Math.round(Number(('price' in updates ? updates.price : p.price) || 0) * 100) } : p)),
+      );
       if (selectedProduct?.id === prodId) {
-        setSelectedProduct(prev => prev ? { ...prev, ...updates } : null);
+        setSelectedProduct(prev => (prev ? { ...prev, ...updates } : null));
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `products/${prodId}`);
@@ -223,7 +286,10 @@ export default function AdminPage({ user }: { user?: any }) {
   const handleDeleteProduct = async (prodId: string) => {
     if (!window.confirm('Delete this product permanently from Creator Market?')) return;
     try {
-      await deleteDoc(doc(db, 'products', prodId));
+      if (!supabase) throw new Error('Supabase is not configured');
+      const { error } = await supabase.from('products').delete().eq('id', prodId);
+      if (error) throw error;
+      setProducts(prev => prev.filter(p => p.id !== prodId));
       toast.success('Product deleted.');
       setSelectedProduct(null);
     } catch (err) {
@@ -299,7 +365,10 @@ export default function AdminPage({ user }: { user?: any }) {
     if (!window.confirm('Are you sure you want to delete the reported content?')) return;
     try {
       if (targetType === 'product') {
-        await deleteDoc(doc(db, 'products', targetId));
+        if (!supabase) throw new Error('Supabase is not configured');
+        const { error } = await supabase.from('products').delete().eq('id', targetId);
+        if (error) throw error;
+        setProducts(prev => prev.filter(p => p.id !== targetId));
       } else if (targetType === 'event') {
         await deleteDoc(doc(db, 'events', targetId));
       } else if (targetType === 'posts') {
@@ -321,54 +390,73 @@ export default function AdminPage({ user }: { user?: any }) {
     try {
       toast.loading('Seeding high-quality platform mock data...', { id: 'seed' });
       
-      // 1. Seed some Mock Products
-      const productsData = [
+      // 1. Seed some mock products into Supabase, the single source for listings.
+      const creatorUid = auth.currentUser?.uid;
+      if (!supabase || !creatorUid) throw new Error('Sign in as an admin first');
+      const creatorName = auth.currentUser?.displayName || 'Kith Admin';
+      const seededProducts = [
         {
-          title: "NextJS 14 Ultra Boilerplate",
-          description: "Clean boilerplate with tailwind, lucide-react, dark mode, responsive sliders and preconfigured auth controllers.",
-          price: 59,
-          productType: "asset",
-          creatorUid: auth.currentUser?.uid || "mock_user_bob",
-          creatorName: auth.currentUser?.displayName || "Bob Creator",
-          category: "Software",
+          title: 'NextJS 14 Ultra Boilerplate',
+          description:
+            'Clean boilerplate with tailwind, lucide-react, dark mode, responsive sliders and preconfigured auth controllers.',
+          priceMinor: 59_000,
+          productType: 'asset',
+          category: 'Software',
           salesCount: 12,
-          impressions: 420,
-          avgRating: 4.8,
+          ratingAvg: 4.8,
           reviewCount: 3,
-          createdAt: new Date().toISOString()
         },
         {
-          title: "Space Grotesk Font Pairings Guide",
-          description: "Curated typography guidelines and design files for developers looking for beautiful and clean displays.",
-          price: 15,
-          productType: "ebook",
-          creatorUid: "mock_user_alice",
-          creatorName: "Alice Designer",
-          category: "Design",
+          title: 'Space Grotesk Font Pairings Guide',
+          description:
+            'Curated typography guidelines and design files for developers looking for beautiful and clean displays.',
+          priceMinor: 15_000,
+          productType: 'ebook',
+          category: 'Design',
           salesCount: 34,
-          impressions: 1100,
-          avgRating: 5.0,
+          ratingAvg: 5,
           reviewCount: 16,
-          createdAt: new Date().toISOString()
         },
         {
-          title: "Complete Framer Motion Physics Masterclass",
-          description: "Go from rendering static div tags to beautiful physics-based drag operations and dynamic micro-interactions.",
-          price: 45,
-          productType: "course",
-          creatorUid: "mock_user_bob",
-          creatorName: "Bob Creator",
-          category: "Education",
+          title: 'Complete Framer Motion Physics Masterclass',
+          description:
+            'Go from rendering static div tags to beautiful physics-based drag operations and dynamic micro-interactions.',
+          priceMinor: 45_000,
+          productType: 'course',
+          category: 'Education',
           salesCount: 8,
-          impressions: 210,
-          avgRating: 4.5,
+          ratingAvg: 4.5,
           reviewCount: 2,
-          createdAt: new Date().toISOString()
-        }
-      ];
+        },
+      ].map(product => {
+        const id = crypto.randomUUID();
+        return {
+          id,
+          slug: makeProductSlug(product.title, id),
+          creator_uid: creatorUid,
+          creator_name: creatorName,
+          title: product.title,
+          description: product.description,
+          product_type: product.productType,
+          category: product.category,
+          price_cents: product.priceMinor,
+          currency: 'NGN',
+          status: 'published',
+          visibility: 'public',
+          sales_count: product.salesCount,
+          rating_avg: product.ratingAvg,
+          rating_count: product.reviewCount,
+          created_at: new Date().toISOString(),
+        };
+      });
 
-      for (const prod of productsData) {
-        await addDoc(collection(db, 'products'), prod);
+      const { data: insertedProducts, error: productsError } = await supabase
+        .from('products')
+        .insert(seededProducts)
+        .select('id, title, description, price_cents, currency, product_type, creator_uid, creator_name, category, sales_count, rating_avg, rating_count, cover_url, status, promoted_until, created_at');
+      if (productsError) throw productsError;
+      if (insertedProducts?.length) {
+        setProducts(prev => [...insertedProducts.map(rowToAdminProduct), ...prev]);
       }
 
       // 2. Seed Mock Events
@@ -1043,7 +1131,9 @@ export default function AdminPage({ user }: { user?: any }) {
                                         {prod.productType}
                                       </span>
                                     </td>
-                                    <td className="px-6 py-4 text-xs font-bold text-white">${prod.price}</td>
+                                    <td className="px-6 py-4 text-xs font-bold text-white">
+                                      {prod.priceCents === 0 ? 'Free' : formatPrice(prod.priceCents, prod.currency)}
+                                    </td>
                                     <td className="px-6 py-4 text-xs text-white/60 font-medium">{prod.salesCount || 0}</td>
                                     <td className="px-4 py-4 text-right" onClick={(e) => e.stopPropagation()}>
                                       <div className="flex items-center justify-end gap-2">
@@ -1103,7 +1193,9 @@ export default function AdminPage({ user }: { user?: any }) {
                           </div>
 
                           <div className="space-y-4 pt-4 border-t border-white/5">
-                            <p className="text-[10px] font-black uppercase tracking-widest text-[#666]">Adjust Listed Price</p>
+                            <p className="text-[10px] font-black uppercase tracking-widest text-[#666]">
+                              Adjust Listed Price ({selectedProduct.currency === 'USD' ? '$' : '₦'})
+                            </p>
                             <div className="flex gap-2">
                               <input 
                                 type="number" 

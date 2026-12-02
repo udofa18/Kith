@@ -58,7 +58,7 @@ export default function DangerSection({ profile }: SectionProps) {
           title="Withdraw your balance first"
           description="Deleting an account does not refund past purchases or pay out an unsettled creator balance."
         >
-          <Button variant="secondary" size="sm" onClick={() => navigate('/payouts')}>
+          <Button variant="secondary" size="sm" onClick={() => navigate('/studio/payouts')}>
             Payout settings
           </Button>
         </SettingRow>

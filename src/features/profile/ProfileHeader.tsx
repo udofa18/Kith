@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
-  Bell, BellOff, CalendarDays, Camera, Flame, Github, Link2, Linkedin, MapPin, MessageCircle, Share2, Twitter, Zap,
+  Bell, BellOff, CalendarDays, Camera, Flame, Github, Link2, Linkedin, MapPin, MessageCircle, Share2, Store, Twitter, Zap,
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { db } from '../../firebase';
@@ -16,6 +16,7 @@ import { fetchUserStatuses, isSeen, type StatusGroup } from '../status/api';
 import StatusViewer from '../status/StatusViewer';
 import { canMessageTarget } from '../settings/preferences';
 import { displayName, photoOf, toDate, uploadBanner, type Profile, type Relationship } from './api';
+import type { CreatorStorefront } from '../../lib/studio';
 import FollowButton from './FollowButton';
 import FollowListDialog, { type FollowListKind } from './FollowListDialog';
 
@@ -33,11 +34,13 @@ const domainOf = (url: string) => {
 };
 const href = (url: string) => (url.startsWith('http') ? url : `https://${url}`);
 
-export default function ProfileHeader({ profile, relationship, me, myFollowing }: {
+export default function ProfileHeader({ profile, relationship, me, myFollowing, storefront, shopCount = 0 }: {
   profile: Profile;
   relationship?: Relationship;
   me: string | null;
   myFollowing: Set<string>;
+  storefront?: CreatorStorefront | null;
+  shopCount?: number;
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -123,7 +126,8 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing }
     if (file.size > 8 * 1024 * 1024) return toast.error('Images must be under 8 MB');
     setUploading(true);
     try {
-      setBanner(await uploadBanner(id, file));
+      const url = await uploadBanner(id, file);
+      setBanner(url);
       toast.success('Cover updated');
     } catch {
       toast.error("Couldn't update your cover");
@@ -132,7 +136,9 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing }
     }
   };
 
-  const cover = banner || (u.bannerImage?.trim() ? u.bannerImage : null);
+  const cover =
+    banner ||
+    (u.bannerImage?.trim() ? u.bannerImage : null);
   const joined = toDate(u.createdAt);
   const streak = activeStreak(u.streak);
   const followers = (relationship?.followers ?? 0) + followDelta;
@@ -142,6 +148,8 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing }
     { url: u.twitterUrl, icon: Twitter, label: 'X / Twitter' },
     { url: u.linkedinUrl, icon: Linkedin, label: 'LinkedIn' },
   ].filter(s => typeof s.url === 'string' && s.url.trim());
+  const hasShop = isMe || !!storefront || shopCount > 0;
+  const shopHref = `/creators/${id}/shop`;
 
   return (
     <div>
@@ -178,8 +186,20 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing }
             </span>
           </button>
 
-          <div className="flex items-center gap-2 pt-3">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-3">
             <button onClick={share} aria-label="Share profile" title="Share profile" className={iconBtn}><Share2 size={17} /></button>
+            {hasShop && (
+              <Link
+                to={shopHref}
+                title="Shop"
+                className="inline-flex h-10 items-center gap-1.5 rounded-full border border-black/15 px-3.5 text-sm font-semibold transition-colors hover:bg-black/5 dark:border-white/20 dark:hover:bg-white/10"
+              >
+                <Store size={15} /> Shop
+                {shopCount > 0 && (
+                  <span className="rounded-full bg-primary/12 px-1.5 py-0.5 text-[10px] font-bold text-primary">{shopCount}</span>
+                )}
+              </Link>
+            )}
             {isMe ? (
               <Link to="/settings?tab=profile" className="px-5 py-2 rounded-full border border-black/15 dark:border-white/20 text-sm font-semibold hover:bg-black/5 dark:hover:bg-white/10 transition-colors">
                 Edit profile
@@ -241,7 +261,9 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing }
         </div>
 
         {u.bio ? (
-          <p className="mt-3 text-[15px] leading-relaxed whitespace-pre-line break-words">{u.bio}</p>
+          <p className="mt-3 text-[15px] leading-relaxed whitespace-pre-line break-words">
+            {u.bio}
+          </p>
         ) : isMe ? (
           <Link to="/settings?tab=profile" className="mt-3 inline-block text-[15px] text-primary hover:underline">Add a bio so people know what you're about</Link>
         ) : null}

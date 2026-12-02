@@ -58,9 +58,9 @@ export default function BillingSection(_props: SectionProps) {
 
       <SettingsSection
         title="Creator payouts"
-        description="Earnings from products, tickets and boosts are saved in your Kith balance. Payouts are coming soon."
+        description="Earnings from products, tickets and boosts land in your Kith balance. Naira payouts are live."
         action={
-          <Button variant="secondary" size="sm" leftIcon={<Wallet size={13} />} onClick={() => navigate('/payouts')}>
+          <Button variant="secondary" size="sm" leftIcon={<Wallet size={13} />} onClick={() => navigate('/studio/payouts')}>
             Payouts
           </Button>
         }
@@ -68,7 +68,7 @@ export default function BillingSection(_props: SectionProps) {
         <Subheading>Balance</Subheading>
         <SettingRow
           title="Available balance"
-          description="Your earnings are saved here. Withdrawals open when payouts return."
+          description="Withdraw to your verified Nigerian bank account whenever you like."
         >
           <span className="rounded-pill border border-border bg-surface-raised px-3 py-1 text-[11px] font-semibold text-muted-foreground">
             See dashboard
@@ -76,18 +76,18 @@ export default function BillingSection(_props: SectionProps) {
         </SettingRow>
         <SettingRow
           title="Payout account"
-          description="Payouts are coming soon. You can keep selling while your earnings build up."
+          description="Add or change the bank account that receives your naira earnings."
         >
-          <Button variant="secondary" size="sm" leftIcon={<CreditCard size={13} />} onClick={() => navigate('/payouts')}>
+          <Button variant="secondary" size="sm" leftIcon={<CreditCard size={13} />} onClick={() => navigate('/studio/payouts')}>
             View earnings
           </Button>
         </SettingRow>
         <SettingRow
-          title="Creator dashboard"
+          title="Creator studio"
           description="Sales, refunds, fees and payout history in one place."
         >
-          <Button variant="ghost" size="sm" onClick={() => navigate('/dashboard')}>
-            Open dashboard
+          <Button variant="ghost" size="sm" onClick={() => navigate('/studio')}>
+            Open studio
           </Button>
         </SettingRow>
 

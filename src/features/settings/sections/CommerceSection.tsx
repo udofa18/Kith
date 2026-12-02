@@ -115,18 +115,18 @@ export default function CommerceSection({ settings, update, onNavigate }: Sectio
         <Subheading>Payouts and selling</Subheading>
         <SettingRow
           title="Payout account"
-          description="Payouts are coming soon. You can still sell — earnings are saved in your Kith balance until withdrawals open."
+          description="Payouts are live. Add your Nigerian bank account and withdraw your naira earnings whenever you like."
         >
-          <Button variant="secondary" size="sm" leftIcon={<Wallet size={14} />} onClick={() => navigate('/payouts')}>
+          <Button variant="secondary" size="sm" leftIcon={<Wallet size={14} />} onClick={() => navigate('/studio/payouts')}>
             View earnings
           </Button>
         </SettingRow>
         <SettingRow
-          title="Creator dashboard"
+          title="Creator studio"
           description="Track sales, refunds and buyer questions in one place."
         >
-          <Button variant="ghost" size="sm" leftIcon={<Store size={14} />} onClick={() => navigate('/dashboard')}>
-            Open dashboard
+          <Button variant="ghost" size="sm" leftIcon={<Store size={14} />} onClick={() => navigate('/studio')}>
+            Open studio
           </Button>
         </SettingRow>
       </SettingsSection>
@@ -138,13 +138,13 @@ export default function CommerceSection({ settings, update, onNavigate }: Sectio
               icon: ShoppingBag,
               title: 'Add a product',
               body: 'Publish a template, file, asset or service.',
-              action: () => navigate('/marketplace/sell'),
+              action: () => navigate('/studio/products/new'),
             },
             {
               icon: Store,
               title: 'Review listings',
               body: 'Update pricing, files and availability.',
-              action: () => navigate('/dashboard'),
+              action: () => navigate('/studio/products'),
             },
           ].map(({ icon: Icon, title, body, action }) => (
             <button
