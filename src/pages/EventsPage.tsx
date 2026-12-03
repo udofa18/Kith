@@ -19,6 +19,7 @@ import { cityOf, nearestCity } from '../lib/eventCities';
 import { byScore, interleavePromoted, isEnded, isLive, isPromoted, startsInLabel } from '../lib/eventRanking';
 import { formatDate } from '../lib/utils';
 import { eventHref, isInstantLiveSession } from '../lib/eventLinks';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import EventCover from '../components/events/EventCover';
 import EventRow from '../components/events/EventRow';
 import CityPicker, { type CityValue } from '../components/events/CityPicker';
@@ -388,7 +389,10 @@ export default function EventsPage() {
 
           <div className="mt-1">
             {loading ? (
-              <div>
+              <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading events and challenges">
+                <div className="flex justify-center pt-6 pb-4">
+                  <LoadingBot segment="events" size={56} decorative />
+                </div>
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div key={i} className="flex items-center gap-5 border-b border-border py-5">
                     <div className="h-[86px] w-[116px] shrink-0 animate-pulse rounded-2xl bg-foreground/[0.05]" />

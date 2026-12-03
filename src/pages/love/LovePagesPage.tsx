@@ -13,6 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { Badge, Button, EmptyState } from '../../components/ui';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import { formatPrice } from '../../lib/payments';
 import { fetchMyLovePages, loveShareUrl, LOVE_PAGE_TYPES, type LovePage } from '../../lib/love';
 import { cn } from '../../lib/cn';
@@ -190,10 +191,15 @@ export default function LovePagesPage() {
 
       <div className="mt-6">
         {query.isLoading ? (
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {Array.from({ length: 3 }).map((_, index) => (
-              <div key={index} className="h-72 animate-pulse rounded-panel bg-muted" />
-            ))}
+          <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading your love pages">
+            <div className="flex justify-center pb-4">
+              <LoadingBot segment="love" size={48} decorative />
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {Array.from({ length: 3 }).map((_, index) => (
+                <div key={index} className="h-72 animate-pulse rounded-panel bg-muted" />
+              ))}
+            </div>
           </div>
         ) : query.error ? (
           <div className="rounded-panel border border-destructive/25 bg-destructive/5 p-5 text-sm text-destructive">

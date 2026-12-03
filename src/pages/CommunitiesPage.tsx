@@ -12,6 +12,7 @@ import { feeOf } from '../lib/communityPricing';
 import { useCurrentUser } from '../contexts/CurrentUserContext';
 import PageHero from '../components/ui/PageHero';
 import { Badge } from '../components/ui/Badge';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import CommunityDetailsModal from '../components/CommunityDetailsModal';
 import PublicCommunityCard from '../components/public/PublicCommunityCard';
 import { CommunityIcon } from '../components/CommunityCard';
@@ -290,17 +291,22 @@ export default function CommunitiesPage() {
         </div>
 
         {isLoading ? (
-          <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <div key={i} className="overflow-hidden rounded-[24px] border border-[#ffffff0f] bg-[#141019]">
-                <div className="h-24 animate-pulse bg-[#ffffff08]" />
-                <div className="space-y-3 p-4 pt-8">
-                  <div className="h-4 w-1/2 animate-pulse rounded bg-[#ffffff0f]" />
-                  <div className="h-3 w-full animate-pulse rounded bg-[#ffffff0a]" />
-                  <div className="h-3 w-2/3 animate-pulse rounded bg-[#ffffff0a]" />
+          <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading communities">
+            <div className="mt-8 flex justify-center">
+              <LoadingBot segment="community" size={64} theme="dark" decorative />
+            </div>
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className="overflow-hidden rounded-[24px] border border-[#ffffff0f] bg-[#141019]">
+                  <div className="h-24 animate-pulse bg-[#ffffff08]" />
+                  <div className="space-y-3 p-4 pt-8">
+                    <div className="h-4 w-1/2 animate-pulse rounded bg-[#ffffff0f]" />
+                    <div className="h-3 w-full animate-pulse rounded bg-[#ffffff0a]" />
+                    <div className="h-3 w-2/3 animate-pulse rounded bg-[#ffffff0a]" />
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         ) : results.length > 0 ? (
           <div className="mt-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">

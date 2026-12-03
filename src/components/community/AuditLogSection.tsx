@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ScrollText, Loader2 } from 'lucide-react';
+import { ScrollText } from 'lucide-react';
 import { collection, getDocs, limit, orderBy, query, startAfter, type QueryDocumentSnapshot } from 'firebase/firestore';
 import { db } from '../../firebase';
 import { formatDate } from '../../lib/utils';
 import { AUDIT_LABELS } from '../../lib/communityRoles';
+import { LoadingBot } from '../loading/LoadingBot';
 
 const PAGE = 40;
 const GROUPS = [
@@ -84,7 +85,11 @@ export default function AuditLogSection({ communityId }: { communityId: string }
         )}
       </div>
 
-      {loading && <div className="flex justify-center py-2"><Loader2 className="animate-spin text-foreground/40" size={18} /></div>}
+      {loading && (
+        <div className="flex justify-center py-2" role="status" aria-live="polite" aria-busy="true" aria-label="Loading the audit log">
+          <LoadingBot segment="community" size={28} decorative />
+        </div>
+      )}
       {hasMore && !loading && (
         <div className="flex justify-center">
           <button onClick={() => load(cursor)} className="px-4 py-2 rounded-xl text-sm font-medium bg-foreground/5 hover:bg-foreground/10">Load more</button>

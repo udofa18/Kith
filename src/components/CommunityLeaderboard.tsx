@@ -4,6 +4,7 @@ import { collection, doc, getCountFromServer, getDoc, getDocs, limit, orderBy, q
 import { Trophy } from 'lucide-react';
 import { auth, db } from '../firebase';
 import Avatar from './ui/Avatar';
+import { LoadingBot } from './loading/LoadingBot';
 import VerifiedBadge from './VerifiedBadge';
 
 interface Entry { id: string; xp: number; role: string; user: any }
@@ -69,7 +70,7 @@ export default function CommunityLeaderboard({ communityId }: { communityId: str
     return () => { cancelled = true; };
   }, [communityId, uid]);
 
-  if (!entries) return <div className="flex justify-center py-20"><div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" /></div>;
+  if (!entries) return <div className="flex justify-center py-20"><LoadingBot segment="leaderboard" size={48} /></div>;
 
   const ranked = entries.filter(e => e.xp > 0);
   const top = ranked[0]?.xp ?? 0;

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Loader2, RefreshCw, Sparkles } from 'lucide-react';
+import { RefreshCw, Sparkles } from 'lucide-react';
 import PostCard from '../../../components/PostCard';
+import { LoadingBot } from '../../../components/loading/LoadingBot';
 import { useInView } from '../../../hooks/useInView';
 import type { FeedItem, FeedTab, Reason } from '../types';
 import { useFeedActions } from '../hooks/useFeedActions';
@@ -86,7 +87,7 @@ export default function FeedList({
 
       {isFetchingNextPage && (
         <div className="flex justify-center py-8">
-          <Loader2 size={22} className="animate-spin text-primary" />
+          <LoadingBot segment="feed" size={32} decorative />
         </div>
       )}
 
@@ -103,7 +104,10 @@ export default function FeedList({
 
 function FeedSkeleton() {
   return (
-    <div aria-busy="true" aria-label="Loading feed">
+    <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading feed">
+      <div className="flex justify-center pt-10 pb-5">
+        <LoadingBot segment="feed" size={64} decorative />
+      </div>
       {Array.from({ length: 4 }).map((_, i) => (
         <div key={i} className="px-6 py-5 border-b border-black/10 dark:border-white/10 animate-pulse">
           <div className="flex items-center gap-3 mb-4">

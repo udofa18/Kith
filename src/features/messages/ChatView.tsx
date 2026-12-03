@@ -14,6 +14,7 @@ import {
   type ConversationData,
 } from '../../lib/messaging';
 import Avatar from '../../components/ui/Avatar';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import VerifiedBadge from '../../components/VerifiedBadge';
 import ConfirmModal from '../../components/ConfirmModal';
 import {
@@ -279,7 +280,11 @@ export default function ChatView({ me, conv, exists, onBack, onClosed, showDetai
       {/* z-0 keeps bubble layers (reactions, action bars) below the header menu. */}
       <div className="relative z-0 flex-1 min-h-0">
         <div ref={scrollRef} onScroll={onScroll} onClick={() => setActionsFor(null)} className="h-full overflow-y-auto overflow-x-hidden px-3 sm:px-5 pb-3">
-          {loadingOlder && <div className="py-3 flex justify-center"><span className="w-5 h-5 border-2 border-primary/30 border-t-primary rounded-full animate-spin" /></div>}
+          {loadingOlder && (
+            <div className="py-2 flex justify-center" aria-hidden>
+              <LoadingBot segment="messages" size={28} decorative />
+            </div>
+          )}
 
           {(!hasMore || !exists) && loaded && (
             <div className="pt-8 pb-4 flex flex-col items-center text-center">
@@ -292,7 +297,9 @@ export default function ChatView({ me, conv, exists, onBack, onClosed, showDetai
           )}
 
           {!loaded && (
-            <div className="py-10 flex justify-center"><span className="w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full animate-spin" /></div>
+            <div className="py-8 flex justify-center" role="status" aria-live="polite" aria-busy="true" aria-label="Loading messages">
+              <LoadingBot segment="messages" size={44} decorative />
+            </div>
           )}
 
           {messages.map((msg, i) => {

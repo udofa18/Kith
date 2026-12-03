@@ -4,7 +4,6 @@ import {
   Check,
   Copy,
   CreditCard,
-  Loader2,
   RefreshCw,
   Search,
   Users,
@@ -16,6 +15,7 @@ import {
   type PaidMemberRow,
 } from '../../lib/payments';
 import { toast } from 'react-hot-toast';
+import { LoadingBot } from '../loading/LoadingBot';
 
 function date(value: string | null, withTime = false): string {
   if (!value) return '—';
@@ -112,8 +112,8 @@ export default function PaidMembersPanel({ communityId }: { communityId: string 
 
   if (loading) {
     return (
-      <div className="flex items-center gap-2 py-20 text-sm text-foreground/50">
-        <Loader2 className="animate-spin" size={16} /> Loading paid subscriptions…
+      <div className="flex items-center gap-3 py-20 text-sm text-foreground/50" role="status" aria-live="polite" aria-busy="true">
+        <LoadingBot segment="community" size={28} decorative /> Loading paid subscriptions…
       </div>
     );
   }

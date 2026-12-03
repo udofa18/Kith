@@ -25,6 +25,7 @@ import { auth } from '../firebase';
 import { getDownloadURL, ref, uploadBytesResumable } from '../lib/storage';
 import { generateProductDescription } from '../services/geminiService';
 import { Badge, Button, Card, Dialog, EmptyState, Field, Input, Skeleton, Textarea } from '../components/ui';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import { makeProductSlug, PRODUCT_FAMILIES, PRODUCT_TYPES, PRODUCT_TYPE_META } from '../lib/marketplace';
 import {
   loadLessons,
@@ -837,7 +838,10 @@ export default function ProductEditor() {
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-[880px] space-y-6 px-6 py-10">
+      <div className="mx-auto max-w-[880px] space-y-6 px-6 py-10" role="status" aria-live="polite" aria-busy="true" aria-label="Loading this product">
+        <div className="flex justify-center pb-1">
+          <LoadingBot segment="studio" size={48} decorative />
+        </div>
         <Skeleton className="h-8 w-1/3" />
         <Skeleton className="h-64 w-full" />
       </div>

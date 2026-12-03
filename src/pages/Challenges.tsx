@@ -6,6 +6,7 @@ import { Award, Calendar, ChevronRight, Code, Trophy, Zap, DollarSign, Users, Fi
 import { Link, useNavigate } from 'react-router-dom';
 import { Challenge, ChallengeType } from '../types/challenges';
 import { toast } from 'react-hot-toast';
+import { LoadingBot } from '../components/loading/LoadingBot';
 
 // Submissions count is now read directly from the challenge doc's participantCount field
 // to avoid permission errors on the submissions subcollection for standard users.
@@ -261,7 +262,7 @@ export default function Challenges() {
             {/* List View Container */}
             {loading ? (
               <div className="flex justify-center py-20">
-                <div className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+                <LoadingBot segment="events" size={56} />
               </div>
             ) : (
               <div className="flex flex-col">

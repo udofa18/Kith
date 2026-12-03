@@ -5,6 +5,7 @@ import { Calendar, Check, Clock, MapPin, Plus, Users, Video } from 'lucide-react
 import { auth, db } from '../firebase';
 import { formatDate } from '../lib/utils';
 import CreateEventModal from './CreateEventModal';
+import { LoadingBot } from './loading/LoadingBot';
 import { formatEventPrice } from '../lib/payments';
 import { eventHref } from '../lib/eventLinks';
 import { isEnded } from '../lib/eventRanking';
@@ -84,7 +85,12 @@ export default function CommunityEvents({ communityId, isAdmin, isMember, canCre
       </div>
 
       {loading ? (
-        <div className="space-y-3">{[1, 2, 3].map(i => <div key={i} className="h-24 rounded-xl bg-foreground/5 animate-pulse" />)}</div>
+        <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading events">
+          <div className="flex justify-center pb-3">
+            <LoadingBot segment="events" size={40} decorative />
+          </div>
+          <div className="space-y-3">{[1, 2, 3].map(i => <div key={i} className="h-24 rounded-xl bg-foreground/5 animate-pulse" />)}</div>
+        </div>
       ) : list.length === 0 ? (
         <div className="py-16 flex flex-col items-center gap-2 rounded-xl border border-dashed border-foreground/15 text-foreground/50 text-center px-4">
           <Calendar size={30} />

@@ -18,6 +18,7 @@ import {
   Upload, Layout, Clock, Trophy, BarChart3, Bell, BellOff, Pin, ChevronRight, Copy, Check, ArrowLeft, X
 } from 'lucide-react';
 import UserHoverCard from './UserHoverCard';
+import { LoadingBot } from './loading/LoadingBot';
 import ChannelSidebar from './ChannelSidebar';
 import ChannelView from './ChannelView';
 import CreateChannelModal from './CreateChannelModal';
@@ -757,7 +758,7 @@ export default function CommunityView({ communityId }: { communityId: string }) 
   if (communityLoading || channelsLoading) {
     return (
       <div className="flex items-center justify-center h-96">
-        <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+        <LoadingBot segment="community" size={64} />
       </div>
     );
   }

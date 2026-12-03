@@ -6,6 +6,7 @@ import { AlertTriangle, ArrowUpRight, CreditCard, Download, Edit3, Eye, Megaphon
 import { auth } from '../firebase';
 import { supabase } from '../supabase';
 import { Badge, Button, Card, EmptyState, Skeleton } from '../components/ui';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import { typeLabel } from '../components/marketplace/MarketCard';
 import {
   BalanceResponse,
@@ -251,6 +252,12 @@ export default function Dashboard() {
             </Link>
           </div>
         </header>
+
+        {loading && (
+          <div className="flex justify-center py-2" role="status" aria-live="polite" aria-busy="true" aria-label="Loading your dashboard">
+            <LoadingBot segment="studio" size={48} decorative />
+          </div>
+        )}
 
         {!loading && (
           <div className="flex flex-col gap-4 rounded-card border border-warning/40 bg-warning/10 p-5 md:flex-row md:items-center md:justify-between">

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, Clock, Loader2, Wallet } from 'lucide-react';
+import { AlertCircle, ArrowLeft, Clock, Wallet } from 'lucide-react';
 import { BalanceResponse, formatPrice, getCreatorBalance } from '../lib/payments';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import { nairaBalance } from '../features/payouts/balance';
 
 export default function PayoutSettingsPage() {
@@ -33,8 +34,8 @@ export default function PayoutSettingsPage() {
 
   if (loading) {
     return (
-      <div className="flex items-center gap-2 p-10 text-[var(--ds-muted-foreground)]">
-        <Loader2 className="animate-spin" size={18} /> Loading your earnings...
+      <div className="flex items-center gap-3 p-10 text-[var(--ds-muted-foreground)]" role="status" aria-live="polite" aria-busy="true">
+        <LoadingBot segment="studio" size={40} decorative /> Loading your earnings...
       </div>
     );
   }

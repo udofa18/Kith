@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import Avatar from '../../components/ui/Avatar';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import VerifiedBadge from '../../components/VerifiedBadge';
 import { fetchFollowList } from './api';
 import FollowButton from './FollowButton';
@@ -59,12 +60,17 @@ export default function FollowListDialog({ userId, name, kind, onKindChange, onC
 
         <div className="flex-1 overflow-y-auto">
           {isLoading ? (
-            Array.from({ length: 5 }).map((_, i) => (
-              <div key={i} className="flex items-center gap-3 px-4 py-3 animate-pulse">
-                <div className="w-11 h-11 rounded-full bg-black/10 dark:bg-white/10" />
-                <div className="flex-1 space-y-2"><div className="h-3 w-32 rounded bg-black/10 dark:bg-white/10" /><div className="h-3 w-20 rounded bg-black/10 dark:bg-white/10" /></div>
+            <div role="status" aria-live="polite" aria-busy="true" aria-label={`Loading ${kind}`}>
+              <div className="flex justify-center py-4">
+                <LoadingBot segment="search" size={28} decorative />
               </div>
-            ))
+              {Array.from({ length: 5 }).map((_, i) => (
+                <div key={i} className="flex items-center gap-3 px-4 py-3 animate-pulse">
+                  <div className="w-11 h-11 rounded-full bg-black/10 dark:bg-white/10" />
+                  <div className="flex-1 space-y-2"><div className="h-3 w-32 rounded bg-black/10 dark:bg-white/10" /><div className="h-3 w-20 rounded bg-black/10 dark:bg-white/10" /></div>
+                </div>
+              ))}
+            </div>
           ) : !people?.length ? (
             <p className="px-6 py-12 text-center text-sm text-black/50 dark:text-white/50">
               {kind === 'followers' ? 'No followers yet.' : 'Not following anyone yet.'}

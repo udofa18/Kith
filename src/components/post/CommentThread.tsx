@@ -14,6 +14,7 @@ import { useCurrentUser } from '../../contexts/CurrentUserContext';
 import { trackEngagement } from '../../features/feed/signals/tracker';
 import { searchPeople, type PersonResult } from '../../features/search/api';
 import UserHoverCard from '../UserHoverCard';
+import { LoadingBot } from '../loading/LoadingBot';
 import VerifiedBadge from '../VerifiedBadge';
 import ConfirmModal from '../ConfirmModal';
 import Avatar from '../ui/Avatar';
@@ -611,16 +612,21 @@ function CommentRow({ comment, isReply, isAuthor, isMine, liked, canMarkHelpful,
 
 function CommentSkeleton() {
   return (
-    <div aria-busy="true" className="animate-pulse">
-      {[0, 1].map(i => (
-        <div key={i} className="flex gap-3 py-2.5">
-          <div className="w-8 h-8 rounded-full bg-black/10 dark:bg-white/10" />
-          <div className="flex-1 space-y-2 pt-1">
-            <div className="h-3 w-32 rounded bg-black/10 dark:bg-white/10" />
-            <div className="h-3 w-3/4 rounded bg-black/5 dark:bg-white/5" />
+    <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading comments">
+      <div className="flex justify-center py-2">
+        <LoadingBot segment="feed" size={28} decorative />
+      </div>
+      <div className="animate-pulse">
+        {[0, 1].map(i => (
+          <div key={i} className="flex gap-3 py-2.5">
+            <div className="w-8 h-8 rounded-full bg-black/10 dark:bg-white/10" />
+            <div className="flex-1 space-y-2 pt-1">
+              <div className="h-3 w-32 rounded bg-black/10 dark:bg-white/10" />
+              <div className="h-3 w-3/4 rounded bg-black/5 dark:bg-white/5" />
+            </div>
           </div>
-        </div>
-      ))}
+        ))}
+      </div>
     </div>
   );
 }

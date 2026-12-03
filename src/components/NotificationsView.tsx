@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { formatDistanceToNow, isToday, isYesterday, isThisWeek } from 'date-fns';
 import { useNavigate } from 'react-router-dom';
+import { LoadingBot } from './loading/LoadingBot';
 import {
   appCategoryForType,
   normalizeAppCategory,
@@ -372,11 +373,7 @@ export default function NotificationsView() {
   if (loading) {
     return (
       <div className="flex items-center justify-center min-h-[400px]">
-        <motion.div
-          animate={{ rotate: 360 }}
-          transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
-          className="w-10 h-10 border-4 border-primary border-t-transparent rounded-full"
-        />
+        <LoadingBot segment="messages" size={56} />
       </div>
     );
   }

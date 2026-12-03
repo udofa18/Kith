@@ -10,7 +10,6 @@ import {
   Check,
   Copy,
   Heart,
-  Loader2,
   Rocket,
   Save,
   UploadCloud,
@@ -18,6 +17,7 @@ import {
 import { auth } from '../../firebase';
 import { getDownloadURL, ref, uploadBytesResumable } from '../../lib/storage';
 import { Badge, Button, Card, Field, Input, Textarea } from '../../components/ui';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import { formatPrice, toMinorUnits } from '../../lib/payments';
 import {
   fetchLovePage,
@@ -340,7 +340,7 @@ export default function LovePageEditor() {
   if (loading) {
     return (
       <div className="mx-auto flex w-full max-w-4xl items-center justify-center px-4 py-20">
-        <Loader2 size={20} className="animate-spin text-muted-foreground" />
+        <LoadingBot segment="love" size={48} />
       </div>
     );
   }

@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { ArrowUpRight, Radio, Users } from 'lucide-react';
 import { useLiveSessionInfo } from '../../hooks/useLiveSessionInfo';
+import { LoadingBot } from '../loading/LoadingBot';
 import { liveExitHref, liveRoomPath } from '../../lib/eventLinks';
 import type { LiveEventPreview, LiveSessionInfo } from '../../lib/liveSessionInfo';
 
@@ -131,10 +132,15 @@ function PeekBody({ eventId, onNavigate }: { eventId: string; onNavigate: () => 
 
   if (isLoading) {
     return (
-      <div className={`${shell} animate-pulse p-4`}>
-        <div className="h-3 w-20 rounded bg-foreground/10" />
-        <div className="mt-3 h-5 w-3/4 rounded bg-foreground/10" />
-        <div className="mt-4 h-3 w-1/2 rounded bg-foreground/10" />
+      <div className={`${shell} p-4`} role="status" aria-live="polite" aria-busy="true" aria-label="Loading this live room">
+        <div className="flex justify-center pb-3">
+          <LoadingBot segment="live" size={32} decorative />
+        </div>
+        <div className="animate-pulse">
+          <div className="h-3 w-20 rounded bg-foreground/10" />
+          <div className="mt-3 h-5 w-3/4 rounded bg-foreground/10" />
+          <div className="mt-4 h-3 w-1/2 rounded bg-foreground/10" />
+        </div>
       </div>
     );
   }

@@ -15,6 +15,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import ReportModal from './ReportModal';
 import ConfirmModal from './ConfirmModal';
+import { LoadingBot } from './loading/LoadingBot';
 import EmojiPicker, { Theme } from 'emoji-picker-react';
 import { 
   doc, onSnapshot, updateDoc, collection, query, 
@@ -295,7 +296,7 @@ export default function CommunitySettingsCenter({ communityId, onClose, initialS
 
   if (loading) return (
     <div className="flex-1 flex items-center justify-center h-[600px]">
-      <div className="w-12 h-12 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+      <LoadingBot segment="community" size={56} />
     </div>
   );
 

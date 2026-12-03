@@ -13,6 +13,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { auth } from '../../firebase';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import {
   formatPrice,
   getCreatorBalance,
@@ -97,7 +98,10 @@ export default function StudioPayouts() {
 
   if (balanceQuery.isLoading) {
     return (
-      <div className="space-y-5">
+      <div className="space-y-5" role="status" aria-live="polite" aria-busy="true" aria-label="Loading your payouts">
+        <div className="flex justify-center pb-2">
+          <LoadingBot segment="studio" size={48} decorative />
+        </div>
         <div className="grid gap-3 sm:grid-cols-3">
           {Array.from({ length: 3 }).map((_, index) => <Skeleton key={index} className="h-28 rounded-card" />)}
         </div>

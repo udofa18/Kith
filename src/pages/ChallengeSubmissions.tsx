@@ -4,6 +4,7 @@ import { db, auth } from '../firebase';
 import { doc, getDoc, collection, getDocs, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { ChevronLeft, Trophy, ExternalLink, FileText, CheckCircle2 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
+import { LoadingBot } from '../components/loading/LoadingBot';
 
 export default function ChallengeSubmissions() {
   const { challengeId } = useParams<{ challengeId: string }>();
@@ -145,7 +146,7 @@ export default function ChallengeSubmissions() {
   if (loading) {
     return (
       <div className="flex justify-center items-center min-h-[50vh]">
-        <div className="w-12 h-12 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+        <LoadingBot segment="events" size={56} />
       </div>
     );
   }

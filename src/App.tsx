@@ -9,6 +9,7 @@ import { VoiceProvider, useVoice } from './contexts/VoiceContext';
 import { CallProvider } from './contexts/CallContext';
 import PersistentVoiceOverlay from './components/PersistentVoiceOverlay';
 import CallInterface from './components/call/CallInterface';
+import { LoadingBot } from './components/loading/LoadingBot';
 import { LiveKitRoom } from '@livekit/components-react';
 import { unlockAudio } from './lib/sounds';
 import { applyNotificationPreferences, clearNotificationPreferences } from './lib/notificationPreferences';
@@ -399,7 +400,7 @@ export default function App() {
   if (loading) {
     return (
       <div className="min-h-screen bg-background flex items-center justify-center">
-        <div className="w-8 h-8 rounded-full border-2 border-primary/30 border-t-primary animate-spin" aria-label="Loading" />
+        <LoadingBot segment="boot" caption />
       </div>
     );
   }

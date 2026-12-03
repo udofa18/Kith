@@ -8,6 +8,7 @@ import { formatDistanceToNowStrict } from 'date-fns';
 import { CommunityChannel } from '../types/community';
 import { auth, db } from '../firebase';
 import LiveStreamRoom from './live/LiveStreamRoom';
+import { LoadingBot } from './loading/LoadingBot';
 import Avatar from './ui/Avatar';
 
 type StreamFormat = 'broadcast' | 'guest' | 'webinar';
@@ -197,7 +198,7 @@ export default function LiveStreamView({ communityId, channel, currentUserProfil
   return (
     <div className="flex-1 overflow-y-auto flex items-center justify-center p-6">
       {loading ? (
-        <span className="w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
+        <LoadingBot segment="live" size={56} theme="dark" />
       ) : stream && isFresh ? (
         <div className="max-w-lg w-full">
           <div className="relative aspect-video rounded-3xl overflow-hidden bg-gradient-to-br from-rose-500/25 via-primary/20 to-indigo-500/20 border border-foreground/10 flex flex-col items-center justify-center text-center p-6">

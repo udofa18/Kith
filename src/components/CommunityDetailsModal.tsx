@@ -7,6 +7,7 @@ import { X, Users, Calendar, Globe, Lock, Shield, Zap, UserPlus, UserMinus, Load
 import { formatDate } from '../lib/utils';
 import { toast } from 'react-hot-toast';
 import { joinCommunity } from '../services/socialService';
+import { LoadingBot } from './loading/LoadingBot';
 import { CommunityIcon, communityHue } from './CommunityCard';
 import { categoryLabel, categoryOf } from '../lib/communityCategories';
 import { canAfford, feeIsRealMoney, feeOf, formatFee } from '../lib/communityPricing';
@@ -380,7 +381,7 @@ export default function CommunityDetailsModal({ isOpen, onClose, communityId, on
       >
         {loading ? (
           <div className="p-20 flex justify-center">
-            <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+            <LoadingBot segment="community" size={56} />
           </div>
         ) : community ? (
           <>

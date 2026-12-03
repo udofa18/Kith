@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Search, X } from 'lucide-react';
 import Avatar from '../../components/ui/Avatar';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import VerifiedBadge from '../../components/VerifiedBadge';
 import { queryKeys } from '../../lib/queryClient';
 import { fetchViewerContext } from '../feed/api/viewer';
@@ -75,12 +76,17 @@ export default function NewMessageDialog({ me, onPick, onClose }: {
         <div className="flex-1 overflow-y-auto">
           {debounced.length < 2 && <p className="px-4 pt-3 pb-1 text-xs font-semibold text-black/50 dark:text-white/50">People you follow</p>}
           {(debounced.length >= 2 ? isFetching && !results.length : loadingFollowing) ? (
-            Array.from({ length: 4 }).map((_, i) => (
-              <div key={i} className="flex items-center gap-3 px-4 py-2.5 animate-pulse">
-                <div className="w-10 h-10 rounded-full bg-black/10 dark:bg-white/10" />
-                <div className="h-3 w-32 rounded bg-black/10 dark:bg-white/10" />
+            <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading people">
+              <div className="flex justify-center py-3">
+                <LoadingBot segment="messages" size={28} decorative />
               </div>
-            ))
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="flex items-center gap-3 px-4 py-2.5 animate-pulse">
+                  <div className="w-10 h-10 rounded-full bg-black/10 dark:bg-white/10" />
+                  <div className="h-3 w-32 rounded bg-black/10 dark:bg-white/10" />
+                </div>
+              ))}
+            </div>
           ) : people.length === 0 ? (
             <p className="px-6 py-10 text-center text-sm text-black/50 dark:text-white/50">
               {debounced.length >= 2 ? 'No one matches that name.' : "You're not following anyone yet. Search for someone above."}

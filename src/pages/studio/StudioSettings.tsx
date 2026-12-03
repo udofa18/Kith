@@ -30,6 +30,7 @@ import {
   type StorefrontPatch,
 } from '../../lib/studio';
 import { Button, Field, Input, Skeleton, Textarea } from '../../components/ui';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import { cn } from '../../lib/cn';
 
 const ACCENTS = [
@@ -286,13 +287,18 @@ export default function StudioSettings() {
 
   if (storefrontQuery.isLoading) {
     return (
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-        <div className="space-y-4">
-          <Skeleton className="h-40 rounded-panel" />
-          <Skeleton className="h-64 rounded-panel" />
-          <Skeleton className="h-56 rounded-panel" />
+      <div className="space-y-4" role="status" aria-live="polite" aria-busy="true" aria-label="Loading your storefront settings">
+        <div className="flex justify-center pb-1">
+          <LoadingBot segment="studio" size={48} decorative />
         </div>
-        <Skeleton className="h-80 rounded-panel" />
+        <div className="grid gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+          <div className="space-y-4">
+            <Skeleton className="h-40 rounded-panel" />
+            <Skeleton className="h-64 rounded-panel" />
+            <Skeleton className="h-56 rounded-panel" />
+          </div>
+          <Skeleton className="h-80 rounded-panel" />
+        </div>
       </div>
     );
   }

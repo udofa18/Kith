@@ -15,6 +15,7 @@ import { auth } from '../../firebase';
 import { formatPrice } from '../../lib/payments';
 import { fetchStudioOrders, type StudioOrder, type StudioOrderItem, type StudioOrderStatus } from '../../lib/studio';
 import { Button, EmptyState, Input, Skeleton } from '../../components/ui';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import { OrderStatusPill } from '../../features/studio/pills';
 import RefundDialog from '../../features/studio/RefundDialog';
 import { cn } from '../../lib/cn';
@@ -161,7 +162,10 @@ export default function StudioOrders() {
       )}
 
       {ordersQuery.isLoading ? (
-        <div className="space-y-2">
+        <div className="space-y-2" role="status" aria-live="polite" aria-busy="true" aria-label="Loading your orders">
+          <div className="flex justify-center pb-2">
+            <LoadingBot segment="studio" size={48} decorative />
+          </div>
           {Array.from({ length: 4 }).map((_, index) => (
             <Skeleton key={index} className="h-[82px] rounded-card" />
           ))}

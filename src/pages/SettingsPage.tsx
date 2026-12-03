@@ -1,6 +1,7 @@
 import { useEffect, useMemo, type ComponentType } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import { signOut } from 'firebase/auth';
 import { auth } from '../firebase';
 import SettingsShell from '../features/settings/components/SettingsShell';
@@ -108,9 +109,8 @@ export default function SettingsPage() {
       )}
 
       {loading && !profile ? (
-        <div className="flex min-h-[40vh] flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-          <Loader2 size={22} className="animate-spin text-primary" />
-          Loading your settings…
+        <div className="flex min-h-[40vh] items-center justify-center">
+          <LoadingBot segment="settings" caption />
         </div>
       ) : (
         <Section {...sectionProps} />

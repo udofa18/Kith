@@ -9,6 +9,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { formatDistanceToNow } from 'date-fns';
 import { toast } from 'react-hot-toast';
 import ConfirmDialog from '../components/ConfirmDialog';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import { db, auth } from '../firebase';
 import { doc, getDoc, collection, onSnapshot, addDoc, serverTimestamp, setDoc, deleteDoc, query, where, increment, updateDoc } from 'firebase/firestore';
 
@@ -231,7 +232,7 @@ export default function ChallengeDetails() {
   if (loading) {
     return (
       <div className="flex justify-center items-center min-h-[50vh]">
-        <div className="w-12 h-12 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+        <LoadingBot segment="events" size={56} />
       </div>
     );
   }

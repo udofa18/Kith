@@ -8,6 +8,7 @@ import { toast } from 'react-hot-toast';
 import { useCurrentUser } from '../../contexts/CurrentUserContext';
 import Avatar from '../../components/ui/Avatar';
 import ConfirmModal from '../../components/ConfirmModal';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import { deleteStatus, fetchStatusViewers, isSeen, markSeen, recordStatusView, type StatusGroup } from './api';
 
 const IMAGE_MS = 5000;
@@ -176,7 +177,11 @@ export default function StatusViewer({ groups, startIndex, onClose }: {
               onError={() => setMediaReady(true)}
             />
           )}
-          {!mediaReady && <div className="absolute w-8 h-8 border-2 border-white/30 border-t-white rounded-full animate-spin" />}
+          {!mediaReady && (
+            <div className="absolute">
+              <LoadingBot segment="default" size={44} theme="dark" />
+            </div>
+          )}
         </div>
 
         {/* Caption */}

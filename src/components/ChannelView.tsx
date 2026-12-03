@@ -8,6 +8,7 @@ import CreatePollModal from './CreatePollModal';
 import { ArrowDown, ArrowLeft, MoreHorizontal, Send, Image as ImageIcon, Code as CodeIcon, Paperclip, Smile, MessageSquare, Settings, Snowflake, Megaphone, Hash, MoreVertical, Edit2, Trash2, X, Check, Reply, ExternalLink, Plus, ChevronUp, Zap, Heart, ThumbsUp, PartyPopper, FileText, Video, Music, Download, Play, Film, Sparkles, Lock, Flag, Cpu, Pin, BarChart2, Copy, Globe, Twitter, Github, Linkedin, Info, Gift, ChevronRight } from 'lucide-react';
 import PostCard from './PostCard';
 import PostEditor from './PostEditor';
+import { LoadingBot } from './loading/LoadingBot';
 import XPGiftModal from './XPGiftModal';
 import ReportModal from './ReportModal';
 import { motion, AnimatePresence } from 'motion/react';
@@ -1317,13 +1318,15 @@ export default function ChannelView({
       <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-y-auto overflow-x-hidden px-1 sm:px-3 pb-3" style={{ overflowAnchor: 'auto' }}>
         {loading && messages.length === 0 ? (
           <div className="flex items-center justify-center h-full">
-            <span className="w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full animate-spin" />
+            <LoadingBot segment="community" size={56} />
           </div>
         ) : (
           <>
             {!hasMore && <ChannelIntro channel={channel} communityName={communityData?.name} isAdmin={isAdmin} onOpenSettings={onOpenSettings} empty={messages.length === 0} />}
             {loadingMore && (
-              <div className="flex justify-center py-3"><span className="w-5 h-5 border-2 border-primary/30 border-t-primary rounded-full animate-spin" /></div>
+              <div className="flex justify-center py-3">
+                <LoadingBot segment="community" size={28} decorative />
+              </div>
             )}
             {groupedMessages.map((item: any) =>
               item._kind === 'date' ? (
@@ -1688,7 +1691,9 @@ function FeedContent({
             <PostCard post={selectedPost} isDetailView onOpenPost={onOpenPost} />
           </div>
         ) : deepLoading ? (
-          <div className="flex justify-center py-16"><span className="w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full animate-spin" /></div>
+          <div className="flex justify-center py-16">
+            <LoadingBot segment="feed" size={32} />
+          </div>
         ) : (
           <div className="py-16 text-center">
             <p className="font-semibold mb-1">This post isn't available in this channel</p>
@@ -1700,7 +1705,7 @@ function FeedContent({
     );
   }
 
-  if (loading) return <div className="flex justify-center py-12"><span className="w-6 h-6 border-2 border-primary/30 border-t-primary rounded-full animate-spin" /></div>;
+  if (loading) return <div className="flex justify-center py-12"><LoadingBot segment="feed" size={32} /></div>;
 
   return (
     <div className="rounded-2xl border border-foreground/10 overflow-hidden">

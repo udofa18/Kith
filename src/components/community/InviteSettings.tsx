@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Copy, Link as LinkIcon, Loader2, Plus, Trash2 } from 'lucide-react';
+import { Copy, Link as LinkIcon, Plus, Trash2 } from 'lucide-react';
+import { LoadingBot } from '../loading/LoadingBot';
 import { collection, doc, getDocs, onSnapshot, orderBy, query, serverTimestamp, where, writeBatch } from 'firebase/firestore';
 import { toast } from 'react-hot-toast';
 import { auth, db } from '../../firebase';
@@ -90,7 +91,7 @@ export default function InviteSettings({ communityId, community }: { communityId
     try { await navigator.clipboard.writeText(inviteUrl(c)); toast.success('Link copied'); } catch { toast.error("Couldn't copy. Select the link and copy it."); }
   };
 
-  if (!invites) return <div className="flex justify-center py-16"><Loader2 className="animate-spin text-foreground/40" /></div>;
+  if (!invites) return <div className="flex justify-center py-16"><LoadingBot segment="community" size={48} /></div>;
   const active = invites.filter(i => statusOf(i) === 'Active');
   const joins = invites.reduce((n, i) => n + (i.uses || 0), 0);
   const canInvite = me.can('invite_users');

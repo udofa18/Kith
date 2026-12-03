@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import { Helmet } from 'react-helmet-async';
 import { toast } from 'react-hot-toast';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import {
   ArrowRight,
   BookOpen,
@@ -795,7 +796,12 @@ export default function ArticlesPage() {
               {/* Feed */}
               <div className={cn('space-y-4', featured ? 'mt-5' : 'mt-4')}>
                 {loading ? (
-                  Array.from({ length: 3 }).map((_, index) => <ArticleSkeleton key={index} />)
+                  <div className="space-y-4" role="status" aria-live="polite" aria-busy="true" aria-label="Loading the journal">
+                    <div className="flex justify-center pb-2">
+                      <LoadingBot segment="journal" size={48} decorative />
+                    </div>
+                    {Array.from({ length: 3 }).map((_, index) => <ArticleSkeleton key={index} />)}
+                  </div>
                 ) : feed.length > 0 ? (
                   feed.map((article) => <ArticleCard key={article.id} article={article} variant="flat" />)
                 ) : filtered.length === 0 ? (

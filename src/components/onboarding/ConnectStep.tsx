@@ -7,6 +7,7 @@ import { usersRepository } from '../../services/db/usersRepository';
 import { followUser, unfollowUser, isOpenCommunity, joinCommunity, leaveCommunity } from '../../services/socialService';
 import { interestsFromTopics } from '../../lib/onboarding-topics';
 import VerifiedBadge from '../VerifiedBadge';
+import { LoadingBot } from '../loading/LoadingBot';
 import StepLayout from './StepLayout';
 
 const CREATOR_COUNT = 5;
@@ -124,10 +125,15 @@ export default function ConnectStep({ uid, displayName, topics, onBack, onFinish
       busy={finishing}
     >
       {loading ? (
-        <div className="space-y-3">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="h-16 rounded-xl bg-white/5 animate-pulse" />
-          ))}
+        <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading people to follow">
+          <div className="flex justify-center pb-3">
+            <LoadingBot segment="onboarding" size={40} theme="dark" decorative />
+          </div>
+          <div className="space-y-3">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="h-16 rounded-xl bg-white/5 animate-pulse" />
+            ))}
+          </div>
         </div>
       ) : empty ? (
         <div className="py-10 text-center text-white/40">

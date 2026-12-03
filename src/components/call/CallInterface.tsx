@@ -10,6 +10,7 @@ import {
   useRemoteParticipants, useTracks,
 } from '@livekit/components-react';
 import { ConnectionState, Track, type Participant } from 'livekit-client';
+import { LoadingBot } from '../loading/LoadingBot';
 import { toast } from 'react-hot-toast';
 import { auth } from '../../firebase';
 import { otherPartyOf, useCall, type CallOutcome, type CallSession } from '../../contexts/CallContext';
@@ -390,7 +391,9 @@ function Connecting({ call, error, onEnd, onRetry }: { call: CallSession; error:
             )}
           </>
         ) : (
-          <p className="mt-2 text-white/70 flex items-center gap-2"><span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />Connecting…</p>
+          <p className="mt-2 text-white/70 flex items-center gap-2">
+            <LoadingBot segment="live" size={20} theme="dark" decorative />Connecting…
+          </p>
         )}
       </div>
       <div className="relative z-10 flex justify-center pb-[max(40px,env(safe-area-inset-bottom))]">

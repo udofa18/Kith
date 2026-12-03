@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { db, auth, OperationType, handleFirestoreError } from '../firebase';
 import { supabase } from '../supabase';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import { makeProductSlug } from '../lib/marketplace';
 import { formatPrice } from '../lib/payments';
 import { 
@@ -33,7 +34,6 @@ import {
   ShieldAlert, 
   Activity, 
   Database,
-  RefreshCw,
   Plus,
   Coins
 } from 'lucide-react';
@@ -736,8 +736,8 @@ export default function AdminPage({ user }: { user?: any }) {
               </button>
             </div>
           ) : loading ? (
-            <div className="h-[400px] flex flex-col items-center justify-center space-y-3">
-              <RefreshCw className="animate-spin text-red-500" size={32} />
+            <div className="h-[400px] flex flex-col items-center justify-center space-y-3" role="status" aria-live="polite" aria-busy="true">
+              <LoadingBot segment="default" size={48} theme="dark" decorative />
               <p className="text-xs text-white/40 font-bold uppercase tracking-widest">Querying live firestore logs...</p>
             </div>
           ) : (

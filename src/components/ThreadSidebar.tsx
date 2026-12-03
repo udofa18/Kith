@@ -7,6 +7,7 @@ import { auth, db } from '../firebase';
 import { formatDate } from '../lib/utils';
 import AnimatedEmojiRenderer, { isSoloEmoji } from './AnimatedEmojiRenderer';
 import SafeAnimatedEmoji from './SafeAnimatedEmoji';
+import { LoadingBot } from './loading/LoadingBot';
 import Avatar from './ui/Avatar';
 
 interface ThreadSidebarProps {
@@ -135,7 +136,11 @@ export default function ThreadSidebar({ communityId, channelId, parentMessageId,
           </div>
         )}
 
-        {loading && <div className="flex justify-center py-6"><span className="w-5 h-5 border-2 border-primary/30 border-t-primary rounded-full animate-spin" /></div>}
+        {loading && (
+          <div className="flex justify-center py-4" role="status" aria-live="polite" aria-busy="true" aria-label="Loading replies">
+            <LoadingBot segment="feed" size={32} decorative />
+          </div>
+        )}
         {!loading && replies.length === 0 && <p className="text-sm text-center text-foreground/50 py-6">No replies yet.{canReply ? ' Start the conversation.' : ''}</p>}
 
         <ul className="space-y-4">

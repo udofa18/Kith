@@ -12,6 +12,7 @@ import {
 } from '../../lib/studio';
 import Avatar from '../../components/ui/Avatar';
 import { Button, EmptyState, Input, Select, Skeleton } from '../../components/ui';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import { cn } from '../../lib/cn';
 
 type Sort = 'recent' | 'spend' | 'items';
@@ -143,7 +144,10 @@ export default function StudioCustomers() {
       )}
 
       {ordersQuery.isLoading ? (
-        <div className="space-y-2">
+        <div className="space-y-2" role="status" aria-live="polite" aria-busy="true" aria-label="Loading your customers">
+          <div className="flex justify-center pb-2">
+            <LoadingBot segment="studio" size={48} decorative />
+          </div>
           {Array.from({ length: 4 }).map((_, index) => (
             <Skeleton key={index} className="h-[70px] rounded-card" />
           ))}

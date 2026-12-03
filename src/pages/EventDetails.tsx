@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { useParams, Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { doc, getDoc, setDoc, deleteDoc, onSnapshot, collection, query, where, increment, updateDoc, limit } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   AlertCircle,
@@ -251,7 +252,7 @@ export default function EventDetails() {
   if (loading) {
     return (
       <div className="flex h-full items-center justify-center bg-background">
-        <div className="h-9 w-9 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+        <LoadingBot segment="events" size={56} />
       </div>
     );
   }

@@ -4,7 +4,6 @@ import { useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
   ArrowRight,
-  Loader2,
   Radio,
   Settings2,
   Users,
@@ -16,6 +15,7 @@ import { useLiveSessionInfo } from '../../hooks/useLiveSessionInfo';
 import { useLiveSession } from '../../contexts/LiveSessionContext';
 import { liveExitHref, liveRoomPath } from '../../lib/eventLinks';
 import type { LiveSessionModalRequest } from '../../lib/liveSessionModal';
+import { LoadingBot } from '../loading/LoadingBot';
 
 /**
  * The in-app live invite.
@@ -165,7 +165,7 @@ export default function LiveInviteModal({
 
           {isLoading && (
             <div className="mt-4 flex items-center gap-2 text-[12px] text-white/45">
-              <Loader2 size={14} className="animate-spin" /> Opening the invite…
+              <LoadingBot segment="live" size={24} theme="dark" decorative /> Opening the invite…
             </div>
           )}
 

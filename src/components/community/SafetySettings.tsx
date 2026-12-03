@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { ChevronRight, Gavel, Loader2, ScrollText, ShieldCheck } from 'lucide-react';
+import { ChevronRight, Gavel, ScrollText, ShieldCheck } from 'lucide-react';
+import { LoadingBot } from '../loading/LoadingBot';
 import { collection, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, writeBatch, deleteDoc } from 'firebase/firestore';
 import { toast } from 'react-hot-toast';
 import { auth, db } from '../../firebase';
@@ -75,7 +76,7 @@ export default function SafetySettings({ communityId, onNavigate }: { communityI
   };
 
   if (denied) return <p className="text-sm text-foreground/55">Only moderators and admins can see reports.</p>;
-  if (!reports) return <div className="flex justify-center py-16"><Loader2 className="animate-spin text-foreground/40" /></div>;
+  if (!reports) return <div className="flex justify-center py-16"><LoadingBot segment="community" size={48} /></div>;
 
   const count = (s: Status) => reports.filter(r => r.status === s).length;
   const shown = reports.filter(r => filter === 'all' || r.status === filter);

@@ -4,6 +4,7 @@ import { X, Search, UserPlus, UserMinus, Shield, ShieldCheck, Users, Info } from
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { collection, query, where, getDocs, doc, updateDoc, arrayUnion, arrayRemove, getDoc, onSnapshot, limit, addDoc, serverTimestamp } from 'firebase/firestore';
 import { toast } from 'react-hot-toast';
+import { LoadingBot } from './loading/LoadingBot';
 
 interface CoHostManagementModalProps {
   isOpen: boolean;
@@ -215,7 +216,7 @@ export default function CoHostManagementModal({ isOpen, onClose, eventId, hostId
             <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
               {loading ? (
                 <div className="flex justify-center py-4">
-                   <div className="w-5 h-5 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+                  <LoadingBot segment="live" size={28} decorative />
                 </div>
               ) : results.length > 0 ? results.map(user => {
                 const isCoHost = coHosts.some(ch => ch.id === user.id);

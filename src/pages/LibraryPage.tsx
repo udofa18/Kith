@@ -4,6 +4,7 @@ import { BookOpen, CheckCircle2, Download, Loader2, XCircle } from 'lucide-react
 import { toast } from 'react-hot-toast';
 import { supabase } from '../supabase';
 import { downloadProduct, getOrderStatus, isOrderId, OrderStatus, formatPrice, PAYMENT_CURRENCY } from '../lib/payments';
+import { LoadingBot } from '../components/loading/LoadingBot';
 
 interface PurchaseRow {
   id: string;
@@ -102,8 +103,9 @@ export default function LibraryPage() {
       ) : null}
 
       {loading ? (
-        <div className="flex items-center gap-2 text-[var(--ds-muted-foreground)]">
-          <Loader2 className="animate-spin" size={18} /> Loading your library...
+        <div className="flex items-center gap-3 text-[var(--ds-muted-foreground)]" role="status" aria-live="polite" aria-busy="true">
+          <LoadingBot segment="library" size={40} decorative />
+          <span>Loading your library...</span>
         </div>
       ) : purchases.length === 0 ? (
         <div className="rounded-[var(--ds-radius-lg)] border border-[var(--ds-border)] bg-[var(--ds-surface)] p-10 text-center">

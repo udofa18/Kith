@@ -76,6 +76,7 @@ import LiveLobby from '../components/live/LiveLobby';
 import LiveGiftSheet from '../components/live/LiveGiftSheet';
 import type { LiveGiftAnnouncement } from '../lib/liveGifts';
 import Avatar from '../components/ui/Avatar';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import axios from 'axios';
 import { createNotification } from '../lib/notifications';
 import { gainXP } from '../lib/xp';
@@ -443,9 +444,9 @@ export default function LiveSession() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#050505] flex items-center justify-center">
+      <div className="min-h-screen bg-[#050505] flex items-center justify-center" role="status" aria-live="polite" aria-busy="true" aria-label="Connecting to the live room">
         <div className="flex flex-col items-center gap-4">
-          <div className="w-12 h-12 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+          <LoadingBot segment="live" size={80} theme="dark" decorative />
           <p className="font-mono text-primary animate-pulse">ESTABLISHING_SECURE_CONNECTION...</p>
         </div>
       </div>
@@ -473,9 +474,9 @@ export default function LiveSession() {
   // Room hooks below require a connected LiveKit room.
   if (!session.token) {
     return (
-      <div className="min-h-screen bg-[#050505] flex items-center justify-center">
+      <div className="min-h-screen bg-[#050505] flex items-center justify-center" role="status" aria-live="polite" aria-busy="true" aria-label="Preparing the room">
         <div className="flex flex-col items-center gap-4">
-          <div className="w-10 h-10 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+          <LoadingBot segment="live" size={64} theme="dark" decorative />
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-white/35">Preparing the room</p>
         </div>
       </div>
@@ -2530,7 +2531,7 @@ function ShareModal({ isOpen, onClose, eventId, eventTitle }: { isOpen: boolean,
                 <div className="max-h-60 overflow-y-auto pr-2 space-y-2 custom-scrollbar">
                   {loading ? (
                     <div className="py-20 flex justify-center">
-                      <Loader2 className="animate-spin text-primary" size={32} />
+                      <LoadingBot segment="live" size={32} theme="dark" />
                     </div>
                   ) : filteredItems.length > 0 ? (
                     filteredItems.map(item => (

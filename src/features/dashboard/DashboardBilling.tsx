@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
-import { AlertCircle, CalendarClock, CreditCard, Loader2, ReceiptText } from 'lucide-react';
+import { AlertCircle, CalendarClock, CreditCard, ReceiptText } from 'lucide-react';
 import { Badge, EmptyState, Skeleton, type BadgeVariant } from '../../components/ui';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import {
   formatPrice,
   type MembershipReceipt,
@@ -47,7 +48,10 @@ export default function DashboardBilling({
 }) {
   if (loading) {
     return (
-      <div className="space-y-3">
+      <div className="space-y-3" role="status" aria-live="polite" aria-busy="true" aria-label="Loading your billing">
+        <div className="flex justify-center pb-1">
+          <LoadingBot segment="library" size={36} decorative />
+        </div>
         <Skeleton className="h-28 w-full" />
         <Skeleton className="h-40 w-full" />
       </div>

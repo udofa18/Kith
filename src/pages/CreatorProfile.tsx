@@ -15,6 +15,7 @@ import MarketCard from '../components/marketplace/MarketCard';
 import EventCard from '../components/EventCard';
 import CommunityCard from '../components/CommunityCard';
 import ProfileHeader from '../features/profile/ProfileHeader';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import { fetchStorefront } from '../lib/studio';
 import {
   displayName, fetchBookmarks, fetchPostCount, fetchProfileMedia, fetchProfilePosts, fetchProfileReplies,
@@ -377,8 +378,11 @@ function ListSkeleton({ rows = 3 }: { rows?: number }) {
 
 function ProfileSkeleton() {
   return (
-    <div className="max-w-[640px] mx-auto min-h-screen text-black dark:text-white lg:border-x border-black/10 dark:border-white/10">
+    <div className="max-w-[640px] mx-auto min-h-screen text-black dark:text-white lg:border-x border-black/10 dark:border-white/10" role="status" aria-live="polite" aria-busy="true" aria-label="Loading this profile">
       <PageHeader title="Profile" />
+      <div className="flex justify-center py-6">
+        <LoadingBot segment="search" size={48} decorative />
+      </div>
       <div className="animate-pulse">
         <div className="aspect-[3/1] max-h-[240px] bg-black/5 dark:bg-white/5" />
         <div className="px-5">

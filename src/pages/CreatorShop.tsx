@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { auth } from '../firebase';
 import Avatar from '../components/ui/Avatar';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import VerifiedBadge from '../components/VerifiedBadge';
 import MarketCard from '../components/marketplace/MarketCard';
 import { Button, EmptyState, Input, Select, Skeleton } from '../components/ui';
@@ -318,14 +319,19 @@ export default function CreatorShop() {
 
           <div className="mt-4">
             {productsLoading ? (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-busy="true">
-                {Array.from({ length: 6 }).map((_, index) => (
-                  <div key={index} className="space-y-3 rounded-card border border-border bg-surface p-3">
-                    <Skeleton className="aspect-[4/3] w-full" />
-                    <Skeleton className="h-4 w-3/4" />
-                    <Skeleton className="h-3 w-1/2" />
-                  </div>
-                ))}
+              <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading this shop">
+                <div className="flex justify-center pb-3">
+                  <LoadingBot segment="marketplace" size={40} decorative />
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                  {Array.from({ length: 6 }).map((_, index) => (
+                    <div key={index} className="space-y-3 rounded-card border border-border bg-surface p-3">
+                      <Skeleton className="aspect-[4/3] w-full" />
+                      <Skeleton className="h-4 w-3/4" />
+                      <Skeleton className="h-3 w-1/2" />
+                    </div>
+                  ))}
+                </div>
               </div>
             ) : visible.length === 0 ? (
               <EmptyState
@@ -474,25 +480,30 @@ export default function CreatorShop() {
 
 function ShopSkeleton() {
   return (
-    <div className="mx-auto max-w-[1120px] animate-pulse px-4 pb-24 pt-6 sm:px-6">
-      <div className="h-3 w-28 rounded bg-muted" />
-      <div className="mt-3 overflow-hidden rounded-panel border border-border bg-surface">
-        <div className="h-36 bg-muted sm:h-56" />
-        <div className="px-4 pb-5 sm:px-6">
-          <div className="-mt-10 h-20 w-20 rounded-full bg-muted ring-4 ring-background sm:-mt-12" />
-          <div className="mt-4 h-6 w-44 rounded bg-muted" />
-          <div className="mt-2 h-4 w-28 rounded bg-muted" />
-          <div className="mt-4 h-4 w-full max-w-lg rounded bg-muted" />
-        </div>
+    <div className="mx-auto max-w-[1120px] px-4 pb-24 pt-6 sm:px-6" role="status" aria-live="polite" aria-busy="true" aria-label="Loading this shop">
+      <div className="flex justify-center pb-4">
+        <LoadingBot segment="marketplace" size={48} decorative />
       </div>
-      <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        {Array.from({ length: 3 }).map((_, index) => (
-          <div key={index} className={cn('space-y-3 rounded-card border border-border bg-surface p-3')}>
-            <Skeleton className="aspect-[4/3] w-full" />
-            <Skeleton className="h-4 w-3/4" />
-            <Skeleton className="h-3 w-1/2" />
+      <div className="animate-pulse">
+        <div className="h-3 w-28 rounded bg-muted" />
+        <div className="mt-3 overflow-hidden rounded-panel border border-border bg-surface">
+          <div className="h-36 bg-muted sm:h-56" />
+          <div className="px-4 pb-5 sm:px-6">
+            <div className="-mt-10 h-20 w-20 rounded-full bg-muted ring-4 ring-background sm:-mt-12" />
+            <div className="mt-4 h-6 w-44 rounded bg-muted" />
+            <div className="mt-2 h-4 w-28 rounded bg-muted" />
+            <div className="mt-4 h-4 w-full max-w-lg rounded bg-muted" />
           </div>
-        ))}
+        </div>
+        <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          {Array.from({ length: 3 }).map((_, index) => (
+            <div key={index} className={cn('space-y-3 rounded-card border border-border bg-surface p-3')}>
+              <Skeleton className="aspect-[4/3] w-full" />
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-3 w-1/2" />
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

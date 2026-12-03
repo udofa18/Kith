@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { auth, db } from '../firebase';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import { cn } from '../lib/cn';
 import {
   Dialog,
@@ -362,10 +363,7 @@ export default function ArticleWrite() {
   if (loading) {
     return (
       <div className="grid min-h-[60vh] place-items-center bg-background">
-        <div className="flex flex-col items-center gap-3">
-          <Loader2 size={26} className="animate-spin text-primary" />
-          <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-faint">Opening the studio</p>
-        </div>
+        <LoadingBot segment="journal" caption label="Opening the studio" />
       </div>
     );
   }

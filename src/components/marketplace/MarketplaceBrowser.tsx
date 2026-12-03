@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Plus, Search, ShoppingBag, TrendingUp, X } from 'lucide-react';
 import { Button, EmptyState, Select, Skeleton } from '../ui';
+import { LoadingBot } from '../loading/LoadingBot';
 import MarketCard, { typeLabel } from './MarketCard';
 import { PromotedProducts, TopSellers } from './MarketSidebar';
 import {
@@ -195,14 +196,19 @@ export default function MarketplaceBrowser({ className }: { className?: string }
           )}
 
           {loading ? (
-            <div className="grid grid-cols-2 gap-5 lg:grid-cols-4" aria-busy="true">
-              {Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="space-y-3 rounded-card border border-border bg-surface p-3">
-                  <Skeleton className="aspect-[4/3] w-full" />
-                  <Skeleton className="h-4 w-3/4" />
-                  <Skeleton className="h-3 w-1/2" />
-                </div>
-              ))}
+            <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading the marketplace">
+              <div className="flex justify-center pb-4">
+                <LoadingBot segment="marketplace" size={48} decorative />
+              </div>
+              <div className="grid grid-cols-2 gap-5 lg:grid-cols-4">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="space-y-3 rounded-card border border-border bg-surface p-3">
+                    <Skeleton className="aspect-[4/3] w-full" />
+                    <Skeleton className="h-4 w-3/4" />
+                    <Skeleton className="h-3 w-1/2" />
+                  </div>
+                ))}
+              </div>
             </div>
           ) : error ? (
             <EmptyState

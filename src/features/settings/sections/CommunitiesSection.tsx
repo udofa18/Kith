@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Loader2, Users } from 'lucide-react';
+import { ArrowRight, Users } from 'lucide-react';
+import { LoadingBot } from '../../../components/loading/LoadingBot';
 import { auth } from '../../../firebase';
 import { fetchSection } from '../../profile/api';
 import { Select } from '../../../components/ui/Input';
@@ -178,8 +179,8 @@ export default function CommunitiesSection({ settings, update, onNavigate }: Sec
         {error ? (
           <p className="py-6 text-sm text-destructive">{error}</p>
         ) : communityList === null ? (
-          <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
-            <Loader2 size={15} className="animate-spin" /> Loading communities…
+          <div className="flex items-center gap-3 py-8 text-sm text-muted-foreground" role="status" aria-live="polite" aria-busy="true">
+            <LoadingBot segment="community" size={28} decorative /> Loading communities…
           </div>
         ) : communityList.length === 0 ? (
           <div className="py-6 text-sm text-muted-foreground">

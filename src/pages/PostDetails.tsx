@@ -6,6 +6,7 @@ import PostCard from '../components/PostCard';
 import PageHeader from '../components/ui/PageHeader';
 import SocialLeftSidebar from '../components/SocialLeftSidebar';
 import SocialRightSidebar from '../components/SocialRightSidebar';
+import { LoadingBot } from '../components/loading/LoadingBot';
 
 export default function PostDetails() {
   const { id } = useParams<{ id: string }>();
@@ -69,7 +70,7 @@ export default function PostDetails() {
           <PageHeader title="Post" subtitle={post?.authorName ? `by ${post.authorName}` : undefined} />
           {loading ? (
             <div className="flex justify-center py-20">
-              <div className="w-8 h-8 border-4 border-primary border-t-transparent rounded-full animate-spin" />
+              <LoadingBot segment="feed" size={56} />
             </div>
           ) : post ? (
             <PostCard post={post} isDetailView={true} priority />

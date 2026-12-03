@@ -13,6 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useLiveSessionInfo } from '../../hooks/useLiveSessionInfo';
+import { LoadingBot } from '../loading/LoadingBot';
 import { LiveSessionInfoError } from '../../lib/liveSessionInfo';
 import { liveExitHref, liveRoomPath } from '../../lib/eventLinks';
 import { auth } from '../../firebase';
@@ -60,8 +61,8 @@ export default function LiveLobby({
   if (isLoading) {
     return (
       <div className={`${shell} items-center justify-center p-6`}>
-        <div className="flex flex-col items-center gap-4">
-          <div className="h-10 w-10 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+        <div className="flex flex-col items-center gap-4" role="status" aria-live="polite" aria-busy="true" aria-label="Opening the lobby">
+          <LoadingBot segment="live" size={56} theme="dark" decorative />
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-white/35">
             Opening the lobby
           </p>

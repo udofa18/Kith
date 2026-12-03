@@ -13,6 +13,7 @@ import { fetchViewerContext } from '../features/feed/api/viewer';
 import { activeStreak } from '../features/shiplog/streak';
 import { fetchRelationship, toDate, type Relationship } from '../features/profile/api';
 import ReportModal from './ReportModal';
+import { LoadingBot } from './loading/LoadingBot';
 import VerifiedBadge from './VerifiedBadge';
 import Avatar from './ui/Avatar';
 
@@ -165,7 +166,10 @@ function HoverCardBody({ userId, communityId, onReport, onNavigate }: {
 
   if (!data) {
     return (
-      <div className={`${shell} p-4`}>
+      <div className={`${shell} p-4`} role="status" aria-live="polite" aria-busy="true" aria-label="Loading this profile">
+        <div className="flex justify-center pb-3">
+          <LoadingBot segment="search" size={32} decorative />
+        </div>
         <div className="animate-pulse">
         <div className="flex justify-between">
           <div className="w-14 h-14 rounded-full bg-black/10 dark:bg-white/10" />

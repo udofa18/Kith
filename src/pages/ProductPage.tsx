@@ -19,6 +19,7 @@ import {
 import { auth } from '../firebase';
 import { supabase } from '../supabase';
 import { Badge, Button, Card, EmptyState, Skeleton, Textarea } from '../components/ui';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import BuyButton from '../components/marketplace/BuyButton';
 import MarketCard, { initialsOf, typeLabel } from '../components/marketplace/MarketCard';
 import {
@@ -169,7 +170,10 @@ export default function ProductPage() {
 
   if (loading) {
     return (
-      <div className="mx-auto max-w-[1200px] space-y-6 px-6 py-10">
+      <div className="mx-auto max-w-[1200px] space-y-6 px-6 py-10" role="status" aria-live="polite" aria-busy="true" aria-label="Loading this product">
+        <div className="flex justify-center pb-2">
+          <LoadingBot segment="marketplace" size={48} decorative />
+        </div>
         <Skeleton className="h-6 w-40" />
         <div className="grid gap-8 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-8">

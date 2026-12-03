@@ -31,6 +31,26 @@ import {
   Textarea,
 } from '../components/ui';
 import KithStamp from '../components/KithStamp';
+import { LoadingBot } from '../components/loading/LoadingBot';
+import { LOADING_BOT_LABELS, type LoadingSegment } from '../components/loading/botPresets';
+
+const LOADING_PREVIEW: LoadingSegment[] = [
+  'boot',
+  'feed',
+  'messages',
+  'community',
+  'leaderboard',
+  'live',
+  'library',
+  'marketplace',
+  'studio',
+  'events',
+  'journal',
+  'search',
+  'onboarding',
+  'love',
+  'settings',
+];
 
 /* -------------------------------------------------------------------------- */
 
@@ -120,6 +140,7 @@ const navItems = [
   { href: '#color', label: 'Color' },
   { href: '#type', label: 'Type' },
   { href: '#components', label: 'Components' },
+  { href: '#loading', label: 'Loading' },
   { href: '#patterns', label: 'Patterns' },
 ];
 
@@ -516,10 +537,37 @@ export default function DesignSystemPage() {
             </div>
           </Section>
 
+          {/* Loading */}
+          <Section
+            id="loading"
+            eyebrow="05 · Loading"
+            title="Every corner has a face."
+            description="One bot per loading region, matched to the surface: feed, messages, communities, live rooms, the library, marketplace, studio, events and the journal. Action spinners stay as small inline icons."
+          >
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+              {LOADING_PREVIEW.map((segment) => (
+                <Card key={segment} variant="outline" className="flex flex-col items-center gap-2 p-4 text-center">
+                  <LoadingBot segment={segment} size={56} decorative />
+                  <p className="font-display text-xs font-semibold capitalize tracking-[-0.02em] text-foreground">
+                    {segment}
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {LOADING_BOT_LABELS[segment].label}
+                  </p>
+                </Card>
+              ))}
+            </div>
+            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+              Each region mounts one bot. Skeletons still carry the layout, and the bot is hidden from
+              assistive tech when it sits inside an existing <code className="font-mono text-primary">aria-busy</code>{' '}
+              status.
+            </p>
+          </Section>
+
           {/* Patterns */}
           <Section
             id="patterns"
-            eyebrow="05 · Patterns"
+            eyebrow="06 · Patterns"
             title="How the pieces go together."
             description="Use these recipes when a surface needs to feel native without inventing new chrome."
           >

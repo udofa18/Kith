@@ -17,6 +17,7 @@ import {
 } from 'firebase/firestore';
 import { Helmet } from 'react-helmet-async';
 import { toast } from 'react-hot-toast';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import {
   ArrowLeft,
   ArrowUp,
@@ -1197,8 +1198,11 @@ function useScrollSpy(
 
 function ArticleSkeleton() {
   return (
-    <div className="min-h-full bg-background px-4 pb-20 pt-8">
+    <div className="min-h-full bg-background px-4 pb-20 pt-8" role="status" aria-live="polite" aria-busy="true" aria-label="Loading the journal">
       <div className="mx-auto max-w-[640px] space-y-5 min-[1400px]:max-w-[700px]">
+        <div className="flex justify-center">
+          <LoadingBot segment="journal" size={48} decorative />
+        </div>
         <Skeleton className="h-5 w-32 rounded-full" />
         <Skeleton className="h-14 w-full" />
         <Skeleton className="h-14 w-4/5" />

@@ -12,7 +12,6 @@ import {
   Copy,
   Heart,
   Link2,
-  Loader2,
   Lock,
   MessageCircle,
   Share2,
@@ -22,6 +21,7 @@ import {
 } from 'lucide-react';
 import Dialog from '../../components/ui/Dialog';
 import { Button, EmptyState, Field, Input, Textarea } from '../../components/ui';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import { auth } from '../../firebase';
 import { formatPrice, toMinorUnits } from '../../lib/payments';
 import {
@@ -324,7 +324,7 @@ export default function LovePageView() {
   if (pageQuery.isLoading) {
     return (
       <div className="grid min-h-[70vh] place-items-center">
-        <Loader2 size={22} className="animate-spin text-muted-foreground" />
+        <LoadingBot segment="love" size={56} />
       </div>
     );
   }

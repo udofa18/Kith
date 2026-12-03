@@ -31,6 +31,7 @@ import {
 import { productHref } from '../../lib/marketplace';
 import { typeLabel } from '../../components/marketplace/MarketCard';
 import { Button, Dialog, EmptyState, Input, Skeleton } from '../../components/ui';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import { ProductStatusPill } from '../../features/studio/pills';
 import { cn } from '../../lib/cn';
 
@@ -193,7 +194,10 @@ export default function StudioProducts() {
       )}
 
       {productsQuery.isLoading ? (
-        <div className="space-y-2">
+        <div className="space-y-2" role="status" aria-live="polite" aria-busy="true" aria-label="Loading your products">
+          <div className="flex justify-center pb-2">
+            <LoadingBot segment="studio" size={48} decorative />
+          </div>
           {Array.from({ length: 4 }).map((_, index) => (
             <Skeleton key={index} className="h-[76px] rounded-card" />
           ))}

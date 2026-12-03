@@ -40,6 +40,7 @@ import PayoutSetupCard from '../../features/studio/PayoutSetupCard';
 import { OrderStatusPill } from '../../features/studio/pills';
 import { publishChecklistFor } from '../../features/studio/productChecklist';
 import { Badge, Button, EmptyState, Skeleton } from '../../components/ui';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import { cn } from '../../lib/cn';
 
 const MONTHS = 6;
@@ -232,7 +233,10 @@ export default function StudioOverview() {
 
   if (loading) {
     return (
-      <div className="space-y-6">
+      <div className="space-y-6" role="status" aria-live="polite" aria-busy="true" aria-label="Loading your studio">
+        <div className="flex justify-center pb-2">
+          <LoadingBot segment="studio" size={56} decorative />
+        </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {Array.from({ length: 4 }).map((_, index) => (
             <Skeleton key={index} className="h-32 rounded-panel" />

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { BellOff, PenSquare, Pin, Search } from 'lucide-react';
 import Avatar from '../../components/ui/Avatar';
+import { LoadingBot } from '../../components/loading/LoadingBot';
 import VerifiedBadge from '../../components/VerifiedBadge';
 import {
   filterConversations, getCategoryCounts, isFavourited, isIncomingRequest, isMuted, isOutgoingRequest, unreadFor,
@@ -76,12 +77,17 @@ export default function Inbox({ me, conversations, loading, selectedId, onSelect
 
       <div className="flex-1 min-h-0 overflow-y-auto">
         {loading ? (
-          Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="flex items-center gap-3 px-4 py-3 animate-pulse">
-              <div className="w-12 h-12 rounded-full bg-black/10 dark:bg-white/10" />
-              <div className="flex-1 space-y-2"><div className="h-3 w-28 rounded bg-black/10 dark:bg-white/10" /><div className="h-3 w-44 rounded bg-black/10 dark:bg-white/10" /></div>
+          <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading your messages">
+            <div className="flex justify-center pt-8 pb-5">
+              <LoadingBot segment="messages" size={52} decorative />
             </div>
-          ))
+            {Array.from({ length: 5 }).map((_, i) => (
+              <div key={i} className="flex items-center gap-3 px-4 py-3 animate-pulse">
+                <div className="w-12 h-12 rounded-full bg-black/10 dark:bg-white/10" />
+                <div className="flex-1 space-y-2"><div className="h-3 w-28 rounded bg-black/10 dark:bg-white/10" /><div className="h-3 w-44 rounded bg-black/10 dark:bg-white/10" /></div>
+              </div>
+            ))}
+          </div>
         ) : visible.length === 0 ? (
           <EmptyInbox category={category} searching={!!search.trim()} onNewMessage={onNewMessage} />
         ) : (

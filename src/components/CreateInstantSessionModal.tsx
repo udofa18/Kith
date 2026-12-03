@@ -9,6 +9,7 @@ import { sendDirectMessage } from '../features/messages/api';
 import { createStatus } from '../features/status/api';
 import { normalizeSettings } from '../features/settings/preferences';
 import Avatar from './ui/Avatar';
+import { LoadingBot } from './loading/LoadingBot';
 import ModalShell, { fieldInput, fieldLabel, ghostBtn, primaryBtn } from './ui/ModalShell';
 
 interface CreateInstantSessionModalProps {
@@ -260,7 +261,12 @@ export default function CreateInstantSessionModal({ isOpen, onClose }: CreateIns
         </div>
         <div className="space-y-1 max-h-72 overflow-y-auto -mx-2">
           {friendsLoading ? (
-            Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-14 mx-2 rounded-xl bg-black/5 dark:bg-white/5 animate-pulse" />)
+            <div role="status" aria-live="polite" aria-busy="true" aria-label="Loading people you follow">
+              <div className="flex justify-center py-2">
+                <LoadingBot segment="live" size={28} decorative />
+              </div>
+              {Array.from({ length: 4 }).map((_, i) => <div key={i} className="h-14 mx-2 rounded-xl bg-black/5 dark:bg-white/5 animate-pulse" />)}
+            </div>
           ) : filteredFriends.length > 0 ? filteredFriends.map(f => {
             const on = selectedFriends.includes(f.id);
             return (

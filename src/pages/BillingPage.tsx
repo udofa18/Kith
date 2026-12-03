@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
+import { LoadingBot } from '../components/loading/LoadingBot';
 import {
   cancelCommunityMembership,
   formatPrice,
@@ -77,8 +78,8 @@ function ReceiptModal({ orderId, onClose }: { orderId: string; onClose: () => vo
             <AlertCircle size={16} className="mt-0.5 shrink-0" /> {error}
           </p>
         ) : !receipt ? (
-          <div className="flex items-center gap-2 py-10 text-sm text-[var(--ds-muted-foreground)]">
-            <Loader2 className="animate-spin" size={16} /> Loading receipt…
+          <div className="flex items-center gap-3 py-10 text-sm text-[var(--ds-muted-foreground)]" role="status" aria-live="polite" aria-busy="true">
+            <LoadingBot segment="library" size={32} decorative /> Loading receipt…
           </div>
         ) : (
           <>
@@ -233,8 +234,9 @@ export default function BillingPage() {
       )}
 
       {loading ? (
-        <div className="flex items-center gap-2 py-16 text-sm text-[var(--ds-muted-foreground)]">
-          <Loader2 className="animate-spin" size={16} /> Loading your memberships…
+        <div className="flex items-center gap-3 py-16 text-sm text-[var(--ds-muted-foreground)]" role="status" aria-live="polite" aria-busy="true">
+          <LoadingBot segment="marketplace" size={40} decorative />
+          <span>Loading your memberships…</span>
         </div>
       ) : memberships.length === 0 && receipts.length === 0 ? (
         <div className="rounded-2xl border border-[var(--ds-border)] bg-[var(--ds-surface)] p-10 text-center">
