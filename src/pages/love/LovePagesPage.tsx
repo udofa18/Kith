@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { Badge, Button, EmptyState } from '../../components/ui';
 import { formatPrice } from '../../lib/payments';
-import { fetchMyLovePages, loveShareUrl, type LovePage } from '../../lib/love';
+import { fetchMyLovePages, loveShareUrl, LOVE_PAGE_TYPES, type LovePage } from '../../lib/love';
 import { cn } from '../../lib/cn';
 
 function daysLeft(deadline: string | null): number | null {
@@ -33,6 +33,7 @@ function StatusBadge({ page }: { page: LovePage }) {
 function PageCard({ page }: { page: LovePage }) {
   const [copied, setCopied] = useState(false);
   const days = daysLeft(page.deadline);
+  const typeMeta = LOVE_PAGE_TYPES.find(type => type.id === page.pageType);
 
   const copyLink = async () => {
     try {
@@ -52,7 +53,7 @@ function PageCard({ page }: { page: LovePage }) {
           <img src={page.coverUrl} alt="" className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]" loading="lazy" />
         ) : (
           <div className="grid h-full place-items-center text-faint">
-            <Heart size={28} />
+            {typeMeta ? <span className="text-3xl" aria-hidden>{typeMeta.emoji}</span> : <Heart size={28} />}
           </div>
         )}
         <div className="absolute left-3 top-3">
@@ -71,8 +72,9 @@ function PageCard({ page }: { page: LovePage }) {
             <h3 className="line-clamp-2 font-display text-base font-bold leading-tight tracking-[-0.02em]">
               {page.title || 'Untitled page'}
             </h3>
-            <span className="shrink-0 text-[9px] font-bold uppercase tracking-[0.14em] text-faint">
-              {page.pageType}
+            <span className="inline-flex shrink-0 items-center gap-1 text-[9px] font-bold uppercase tracking-[0.14em] text-faint">
+              {typeMeta && <span aria-hidden>{typeMeta.emoji}</span>}
+              {typeMeta?.label ?? page.pageType}
             </span>
           </div>
           {page.occasion && <p className="mt-1 text-xs text-muted-foreground">{page.occasion}</p>}

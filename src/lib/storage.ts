@@ -13,6 +13,7 @@
  */
 import { auth } from '../firebase';
 import { ensureSupabaseRoleClaim } from './authClaim';
+import { safeStorageKey } from './storageKey';
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.replace(/\/+$/, '');
 
@@ -71,7 +72,14 @@ export function ref(_storage: unknown, path: string): StorageRef {
   const bucket = slash === -1 ? fullPath : fullPath.slice(0, slash);
   const key = slash === -1 ? '' : fullPath.slice(slash + 1);
   if (!bucket) throw new Error('Storage path is missing a bucket');
-  return { bucket, path: key, fullPath };
+  // Supabase rejects spaces, em dashes, emoji and other characters common in phone/camera and
+  // design-export filenames. Sanitise the key here so every upload site is protected.
+  const safeKey = safeStorageKey(key);
+  return {
+    bucket,
+    path: safeKey,
+    fullPath: safeKey ? `${bucket}/${safeKey}` : bucket,
+  };
 }
 
 function storageUrl(bucket: string, path: string): string {

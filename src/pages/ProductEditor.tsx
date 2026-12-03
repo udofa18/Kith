@@ -9,10 +9,10 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Check,
   CheckCircle2,
   Eye,
   FileText,
-  Heart,
   Image as ImageIcon,
   Loader2,
   Plus,
@@ -25,7 +25,7 @@ import { auth } from '../firebase';
 import { getDownloadURL, ref, uploadBytesResumable } from '../lib/storage';
 import { generateProductDescription } from '../services/geminiService';
 import { Badge, Button, Card, Dialog, EmptyState, Field, Input, Skeleton, Textarea } from '../components/ui';
-import { makeProductSlug, PRODUCT_FAMILIES, PRODUCT_TYPES } from '../lib/marketplace';
+import { makeProductSlug, PRODUCT_FAMILIES, PRODUCT_TYPES, PRODUCT_TYPE_META } from '../lib/marketplace';
 import {
   loadLessons,
   loadProductFile,
@@ -492,6 +492,8 @@ export default function ProductEditor() {
     .map(item => item.trim())
     .filter(Boolean)
     .slice(0, 12);
+  const chosenType = TYPES.find(type => type.id === form.productType);
+  const chosenTypeMeta = PRODUCT_TYPE_META[form.productType];
 
   const editorChecklist: PublishCheckItem[] = [
     {
@@ -1008,8 +1010,9 @@ export default function ProductEditor() {
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-control border border-border bg-surface px-4 py-3">
                 <div>
                   <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-muted-foreground">Type</p>
-                  <p className="mt-0.5 text-sm font-semibold">
-                    {TYPES.find(t => t.id === form.productType)?.label ?? 'Not chosen'}
+                  <p className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold">
+                    {chosenTypeMeta && <span aria-hidden>{chosenTypeMeta.emoji}</span>}
+                    {chosenType?.label ?? 'Not chosen'}
                   </p>
                 </div>
                 <Button variant="outline" size="sm" onClick={() => setTypeChosen(false)}>
@@ -1407,7 +1410,10 @@ export default function ProductEditor() {
                   <dt className="text-muted-foreground">Title</dt>
                   <dd className="truncate">{form.title || '—'}</dd>
                   <dt className="text-muted-foreground">Type</dt>
-                  <dd>{TYPES.find(t => t.id === form.productType)?.label ?? '—'}</dd>
+                  <dd className="flex items-center gap-1.5">
+                    {chosenTypeMeta && <span aria-hidden>{chosenTypeMeta.emoji}</span>}
+                    {chosenType?.label ?? '—'}
+                  </dd>
                   <dt className="text-muted-foreground">Delivery</dt>
                   <dd>{isService ? 'Service' : form.fileUrl ? 'File uploaded' : 'None'}</dd>
                   <dt className="text-muted-foreground">Lessons</dt>
@@ -1553,12 +1559,16 @@ function TypePicker({
         <button
           type="button"
           onClick={onSendLove}
-          className="group flex w-full items-start gap-4 rounded-card border border-[#f3a6c9]/40 bg-gradient-to-r from-[#f3a6c9]/12 via-surface to-surface p-4 text-left transition-colors hover:border-[#f3a6c9]/70"
+          className="group relative flex w-full items-start gap-4 overflow-hidden rounded-panel border border-[#f3a6c9]/40 bg-gradient-to-r from-[#f3a6c9]/14 via-surface to-surface p-4 text-left transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-[#f3a6c9]/70 hover:shadow-lift sm:p-5"
         >
-          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-control bg-[#f3a6c9]/15 text-[#c97fa0]">
-            <Heart size={20} />
+          <span
+            aria-hidden
+            className="pointer-events-none absolute -right-8 -top-10 h-32 w-32 rounded-full bg-[#f3a6c9]/25 opacity-60 blur-3xl transition-opacity duration-300 group-hover:opacity-100"
+          />
+          <span className="relative grid h-12 w-12 shrink-0 place-items-center rounded-card bg-[#f3a6c9]/15 text-2xl" aria-hidden>
+            💌
           </span>
-          <span className="min-w-0 flex-1">
+          <span className="relative min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-2">
               <span className="font-display text-base font-bold">Send Love page</span>
               <span className="rounded-pill bg-[#f3a6c9]/20 px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.14em] text-[#b96b8e]">
@@ -1570,7 +1580,10 @@ function TypePicker({
               or add what they can — no account needed.
             </span>
           </span>
-          <ArrowRight size={16} className="mt-1 shrink-0 text-[#c97fa0] transition-transform group-hover:translate-x-0.5" />
+          <ArrowRight
+            size={16}
+            className="relative mt-1 shrink-0 text-[#c97fa0] transition-transform duration-200 group-hover:translate-x-1"
+          />
         </button>
       </section>
 
@@ -1588,18 +1601,56 @@ function TypePicker({
             <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {types.map(type => {
                 const active = value === type.id;
+                const meta = PRODUCT_TYPE_META[type.id] ?? {
+                  emoji: '✨',
+                  blurb: 'A new kind of listing',
+                  accent: 'var(--ds-brand-lilac)',
+                };
+                const tint = `color-mix(in oklab, ${meta.accent} 15%, var(--ds-surface))`;
                 return (
                   <button
                     key={type.id}
                     type="button"
                     aria-pressed={active}
                     onClick={() => onSelect(type.id)}
+                    style={
+                      active
+                        ? {
+                            borderColor: `color-mix(in oklab, ${meta.accent} 65%, transparent)`,
+                            backgroundColor: tint,
+                          }
+                        : undefined
+                    }
                     className={cn(
-                      'rounded-card border p-4 text-left transition-colors',
-                      active ? 'border-primary bg-primary/10' : 'border-border hover:border-border-strong',
+                      'group relative flex min-h-[7rem] flex-col gap-3 overflow-hidden rounded-card border bg-surface p-4 text-left',
+                      'transition-all duration-200 ease-out hover:-translate-y-0.5 hover:border-border-strong hover:shadow-lift',
+                      active ? 'shadow-soft' : 'border-border',
                     )}
                   >
-                    <span className="block text-sm font-semibold">{type.label}</span>
+                    <span
+                      aria-hidden
+                      className="pointer-events-none absolute -right-8 -top-10 h-24 w-24 rounded-full opacity-0 blur-2xl transition-opacity duration-300 group-hover:opacity-30"
+                      style={{ backgroundColor: meta.accent }}
+                    />
+                    <span
+                      aria-hidden
+                      className="relative grid h-10 w-10 place-items-center rounded-control text-[21px] leading-none"
+                      style={{
+                        backgroundColor: tint,
+                        boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${meta.accent} 30%, transparent)`,
+                      }}
+                    >
+                      {meta.emoji}
+                    </span>
+                    <span className="relative min-w-0">
+                      <span className="flex items-center gap-1.5">
+                        <span className="text-sm font-semibold">{type.label}</span>
+                        {active && <Check size={13} style={{ color: meta.accent }} />}
+                      </span>
+                      <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">
+                        {meta.blurb}
+                      </span>
+                    </span>
                   </button>
                 );
               })}

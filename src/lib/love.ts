@@ -230,10 +230,48 @@ export const LOVE_PAGE_TYPES: Array<{
   label: string;
   hint: string;
   occasionPlaceholder: string;
+  emoji: string;
+  /** Brand accent used for the type card's tint and border. */
+  accent: string;
 }> = [
-  { id: 'goal', label: 'Goal', hint: 'Fund an amount toward something', occasionPlaceholder: 'New studio equipment' },
-  { id: 'celebration', label: 'Celebration', hint: 'Birthday, wedding, baby shower', occasionPlaceholder: 'Birthday' },
-  { id: 'occasion', label: 'Occasion', hint: 'Farewell, memorial, milestone', occasionPlaceholder: 'Farewell' },
-  { id: 'item', label: 'Item', hint: 'Fund a specific purchase', occasionPlaceholder: 'A new laptop' },
-  { id: 'open', label: 'Open', hint: 'No target — just send love', occasionPlaceholder: 'Just because' },
+  {
+    id: 'goal',
+    label: 'Goal',
+    hint: 'Fund an amount toward something',
+    occasionPlaceholder: 'New studio equipment',
+    emoji: '🎯',
+    accent: 'var(--ds-brand-mint)',
+  },
+  {
+    id: 'celebration',
+    label: 'Celebration',
+    hint: 'Birthday, wedding, baby shower',
+    occasionPlaceholder: 'Birthday',
+    emoji: '🎉',
+    accent: 'var(--ds-brand-amber)',
+  },
+  {
+    id: 'occasion',
+    label: 'Occasion',
+    hint: 'Farewell, memorial, milestone',
+    occasionPlaceholder: 'Farewell',
+    emoji: '💐',
+    accent: 'var(--ds-brand-lilac)',
+  },
+  {
+    id: 'item',
+    label: 'Item',
+    hint: 'Fund a specific purchase',
+    occasionPlaceholder: 'A new laptop',
+    emoji: '🎁',
+    accent: 'var(--ds-brand-coral)',
+  },
+  {
+    id: 'open',
+    label: 'Open',
+    hint: 'No target — just send love',
+    occasionPlaceholder: 'Just because',
+    emoji: '💌',
+    accent: 'var(--ds-brand-blush)',
+  },
 ];

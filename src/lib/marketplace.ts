@@ -27,6 +27,22 @@ export const PRODUCT_FAMILIES = [
   { id: 'other', label: 'Other', hint: 'Anything else', types: ['other'] },
 ] as const;
 
+/**
+ * Visual identity for each listing type in the editor's picker. The emoji and accent make the
+ * choice scannable at a glance, while the blurb explains what the buyer actually gets.
+ */
+export const PRODUCT_TYPE_META: Record<string, { emoji: string; blurb: string; accent: string }> = {
+  course: { emoji: '📚', blurb: 'Structured lessons people work through', accent: 'var(--ds-brand-lilac)' },
+  ebook: { emoji: '📖', blurb: 'A book or guide to read and keep', accent: 'var(--ds-brand-amber)' },
+  template: { emoji: '🧩', blurb: 'Ready-made layouts you can reuse', accent: 'var(--ds-brand-sky)' },
+  asset: { emoji: '🎨', blurb: 'Fonts, icons, presets and packs', accent: 'var(--ds-brand-blush)' },
+  app: { emoji: '⚡', blurb: 'Tools, access or software', accent: 'var(--ds-brand-mint)' },
+  service: { emoji: '🤝', blurb: 'Scoped work you deliver', accent: 'var(--ds-brand-coral)' },
+  music: { emoji: '🎧', blurb: 'Tracks, loops and sound packs', accent: '#f0a6e0' },
+  video: { emoji: '🎬', blurb: 'Footage, tutorials and edits', accent: '#ff9f7a' },
+  other: { emoji: '✨', blurb: 'Anything else you make', accent: '#c9c2d8' },
+};
+
 export type ProductType = (typeof PRODUCT_TYPES)[number]['id'];
 export type PriceFilter = 'any' | 'free' | 'paid';
 export type SortKey = 'new' | 'popular' | 'rating' | 'price-asc' | 'price-desc';
