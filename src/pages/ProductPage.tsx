@@ -34,6 +34,7 @@ import {
   ratingOf,
 } from '../lib/marketplace';
 import { downloadProduct, formatPrice } from '../lib/payments';
+import { renderRichText } from '../lib/richText';
 import { cn } from '../lib/cn';
 
 interface Lesson {
@@ -313,9 +314,9 @@ export default function ProductPage() {
             {product.description && (
               <section className="space-y-3">
                 <h2 className="text-lg font-bold">About this product</h2>
-                <p className="whitespace-pre-line text-[15px] leading-relaxed text-muted-foreground">
-                  {product.description}
-                </p>
+                <div className="text-[15px] leading-relaxed text-muted-foreground">
+                  {renderRichText(product.description)}
+                </div>
               </section>
             )}
 

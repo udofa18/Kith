@@ -36,6 +36,8 @@ export interface RichComposerProps {
   value: string;
   onChange: (markdown: string, text: string) => void;
   placeholder?: string;
+  /** Id for the editable area, so an external label can point at it. */
+  id?: string;
   /** Plain-text character limit. The editor refuses input past it. */
   limit?: number;
   autoFocus?: boolean;
@@ -70,6 +72,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(fu
   value,
   onChange,
   placeholder = '',
+  id,
   limit,
   autoFocus = false,
   className = '',
@@ -121,6 +124,7 @@ export const RichComposer = forwardRef<RichComposerHandle, RichComposerProps>(fu
       attributes: {
         class: `rich-composer outline-none ${editorClassName}`,
         'aria-label': placeholder || 'Message',
+        ...(id ? { id } : {}),
       },
       handleKeyDown: (_view, event) => {
         const instance = editorRef.current;

@@ -25,6 +25,7 @@ import { auth } from '../firebase';
 import { getDownloadURL, ref, uploadBytesResumable } from '../lib/storage';
 import { generateProductDescription } from '../services/geminiService';
 import { Badge, Button, Card, Dialog, EmptyState, Field, Input, Skeleton, Textarea } from '../components/ui';
+import RichComposer from '../components/ui/RichComposer';
 import { LoadingBot } from '../components/loading/LoadingBot';
 import { makeProductSlug, PRODUCT_FAMILIES, PRODUCT_TYPES, PRODUCT_TYPE_META } from '../lib/marketplace';
 import {
@@ -1027,10 +1028,20 @@ export default function ProductEditor() {
               <Field
                 label="Description"
                 htmlFor="p-desc"
-                hint="Plain text. Say what buyers get and who it's for."
+                hint="Say what buyers get and who it's for. Use the toolbar or type formatting like **bold**, *italic*, - lists and # headings — it shows formatted on the product page."
               >
                 <div className="space-y-2">
-                  <Textarea id="p-desc" rows={7} value={form.description} onChange={e => set({ description: e.target.value })} maxLength={5000} />
+                  <div className="rounded-control border border-border bg-surface px-4 py-3 transition-colors focus-within:border-primary focus-within:ring-4 focus-within:ring-primary/10">
+                    <RichComposer
+                      id="p-desc"
+                      value={form.description}
+                      onChange={markdown => set({ description: markdown })}
+                      placeholder="Say what buyers get and who it's for."
+                      limit={5000}
+                      toolbar="always"
+                      editorClassName="min-h-[150px] text-sm leading-relaxed text-foreground"
+                    />
+                  </div>
                   <div className="flex justify-end">
                     <Button variant="soft" size="sm" onClick={writeAi} loading={aiBusy} leftIcon={<Sparkles size={14} />}>
                       Write it for me

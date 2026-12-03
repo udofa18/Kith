@@ -50,7 +50,6 @@ const TONES = {
   communities: '#82e6c8',
   marketplace: '#b69cff',
   love: '#f3a6c9',
-  studio: '#ffb65c',
   bounties: '#ffb65c',
   articles: '#f3a6c9',
   events: '#ff9d7a',
@@ -760,13 +759,6 @@ export default function AppSidebar({ user }: { user: any }) {
               label="Send Love"
               active={location.pathname.startsWith('/love')}
               tone={TONES.love}
-            />
-            <NavItem
-              to="/studio"
-              icon={Layout}
-              label="Studio"
-              active={location.pathname.startsWith('/studio')}
-              tone={TONES.studio}
             />
             {canSeeChallenges(user) && (
               <NavItem
