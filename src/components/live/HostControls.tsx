@@ -2,7 +2,7 @@ import { useLocalParticipant, useRoomContext } from '@livekit/components-react';
 import { 
   Mic, MicOff, Video, VideoOff, Monitor, X, MessageSquare, 
   Settings, MoreVertical, ScreenShare, Layout, Share2, 
-  HelpCircle, BarChart3, Radio
+  HelpCircle, BarChart3, Radio, Smile
 } from 'lucide-react';
 import { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -13,12 +13,23 @@ interface HostControlsProps {
   isHost: boolean;
   showChat: boolean;
   setShowChat: (show: boolean) => void;
+  showReactions: boolean;
+  onToggleReactions: () => void;
   communityId: string;
   channelId: string;
   streamId: string;
 }
 
-export default function HostControls({ isHost, showChat, setShowChat, communityId, channelId, streamId }: HostControlsProps) {
+export default function HostControls({
+  isHost,
+  showChat,
+  setShowChat,
+  showReactions,
+  onToggleReactions,
+  communityId,
+  channelId,
+  streamId,
+}: HostControlsProps) {
   const { localParticipant, isMicrophoneEnabled, isCameraEnabled, isScreenShareEnabled } = useLocalParticipant();
   const [showSettings, setShowSettings] = useState(false);
   
@@ -101,21 +112,31 @@ export default function HostControls({ isHost, showChat, setShowChat, communityI
         )}
       </AnimatePresence>
 
-      <div className="flex items-center justify-between p-2 rounded-[2.5rem] bg-background/40 dark:bg-zinc-900/40 border border-foreground/10 dark:border-white/5 backdrop-blur-3xl shadow-2xl">
+      <div className="flex items-center justify-between gap-1 overflow-hidden rounded-[1.75rem] border border-foreground/10 bg-background/40 p-1 shadow-2xl backdrop-blur-3xl sm:gap-2 sm:rounded-[2.5rem] sm:p-2 dark:border-white/5 dark:bg-zinc-900/40">
         {/* Left: General info/tools */}
-        <div className="flex items-center gap-1.5 p-1.5">
+        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5 sm:p-1">
           <button 
-             className={`p-4 rounded-3xl transition-all ${showChat ? 'bg-primary text-white shadow-neon' : 'text-foreground/40 dark:text-white/40 hover:text-foreground dark:hover:text-white hover:bg-foreground/5 dark:hover:bg-white/5'}`}
+             aria-label={showChat ? 'Hide chat' : 'Show chat'}
+             title={showChat ? 'Hide chat' : 'Show chat'}
+             className={`grid h-10 w-10 place-items-center rounded-2xl transition-all sm:h-auto sm:w-auto sm:rounded-3xl sm:p-4 ${showChat ? 'bg-primary text-white shadow-neon' : 'text-foreground/40 hover:bg-foreground/5 hover:text-foreground dark:text-white/40 dark:hover:bg-white/5 dark:hover:text-white'}`}
              onClick={() => setShowChat(!showChat)}
           >
-            <MessageSquare size={20} />
+            <MessageSquare size={19} />
           </button>
           {isHost && (
             <>
-              <button className="p-4 rounded-3xl text-foreground/40 dark:text-white/40 hover:text-foreground dark:hover:text-white hover:bg-foreground/5 dark:hover:bg-white/5 transition-all">
+              <button
+                aria-label="Q&A"
+                title="Q&A"
+                className="hidden h-auto w-auto place-items-center rounded-3xl p-4 text-foreground/40 transition-all hover:bg-foreground/5 hover:text-foreground sm:grid dark:text-white/40 dark:hover:bg-white/5 dark:hover:text-white"
+              >
                 <HelpCircle size={20} />
               </button>
-              <button className="p-4 rounded-3xl text-foreground/40 dark:text-white/40 hover:text-foreground dark:hover:text-white hover:bg-foreground/5 dark:hover:bg-white/5 transition-all">
+              <button
+                aria-label="Polls"
+                title="Polls"
+                className="hidden h-auto w-auto place-items-center rounded-3xl p-4 text-foreground/40 transition-all hover:bg-foreground/5 hover:text-foreground sm:grid dark:text-white/40 dark:hover:bg-white/5 dark:hover:text-white"
+              >
                 <BarChart3 size={20} />
               </button>
             </>
@@ -123,46 +144,71 @@ export default function HostControls({ isHost, showChat, setShowChat, communityI
         </div>
 
         {/* Center: Main Media Controls */}
-        <div className="flex items-center gap-4 px-2">
+        <div className="flex shrink-0 items-center gap-1 px-0.5 sm:gap-4 sm:px-2">
           <button 
             onClick={toggleMic}
-            className={`w-14 h-14 rounded-full flex items-center justify-center transition-all ${isMicrophoneEnabled ? 'bg-foreground/10 dark:bg-white/10 text-foreground dark:text-white hover:bg-foreground/20 dark:hover:bg-white/20' : 'bg-rose-500 text-white shadow-xl'}`}
+            aria-label={isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
+            title={isMicrophoneEnabled ? 'Mute microphone' : 'Unmute microphone'}
+            className={`grid h-11 w-11 place-items-center rounded-full transition-all sm:h-14 sm:w-14 ${isMicrophoneEnabled ? 'bg-foreground/10 text-foreground hover:bg-foreground/20 dark:bg-white/10 dark:text-white dark:hover:bg-white/20' : 'bg-rose-500 text-white shadow-xl'}`}
           >
-            {isMicrophoneEnabled ? <Mic size={24} /> : <MicOff size={24} />}
+            {isMicrophoneEnabled ? <Mic size={21} /> : <MicOff size={21} />}
           </button>
           
           <button 
              onClick={toggleCam}
-             className={`w-14 h-14 rounded-full flex items-center justify-center transition-all ${isCameraEnabled ? 'bg-foreground/10 dark:bg-white/10 text-foreground dark:text-white hover:bg-foreground/20 dark:hover:bg-white/20' : 'bg-rose-500 text-white shadow-xl'}`}
+             aria-label={isCameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+             title={isCameraEnabled ? 'Turn camera off' : 'Turn camera on'}
+             className={`grid h-11 w-11 place-items-center rounded-full transition-all sm:h-14 sm:w-14 ${isCameraEnabled ? 'bg-foreground/10 text-foreground hover:bg-foreground/20 dark:bg-white/10 dark:text-white dark:hover:bg-white/20' : 'bg-rose-500 text-white shadow-xl'}`}
           >
-            {isCameraEnabled ? <Video size={24} /> : <VideoOff size={24} />}
+            {isCameraEnabled ? <Video size={21} /> : <VideoOff size={21} />}
           </button>
 
           {isHost && (
             <button 
                onClick={toggleScreenShare}
-               className={`w-14 h-14 rounded-full flex items-center justify-center transition-all ${isScreenShareEnabled ? 'bg-primary text-white shadow-neon' : 'bg-foreground/10 dark:bg-white/10 text-foreground dark:text-white hover:bg-foreground/20 dark:hover:bg-white/20'}`}
+               aria-label={isScreenShareEnabled ? 'Stop screen share' : 'Share screen'}
+               title={isScreenShareEnabled ? 'Stop screen share' : 'Share screen'}
+               className={`grid h-11 w-11 place-items-center rounded-full transition-all sm:h-14 sm:w-14 ${isScreenShareEnabled ? 'bg-primary text-white shadow-neon' : 'bg-foreground/10 text-foreground hover:bg-foreground/20 dark:bg-white/10 dark:text-white dark:hover:bg-white/20'}`}
             >
-              <Monitor size={24} />
+              <Monitor size={21} />
             </button>
           )}
+
+          <button
+            onClick={onToggleReactions}
+            aria-label="Reactions"
+            title="Reactions"
+            className={`grid h-11 w-11 place-items-center rounded-full transition-all sm:h-14 sm:w-14 ${showReactions ? 'bg-primary text-white shadow-neon' : 'bg-foreground/10 text-foreground hover:bg-foreground/20 dark:bg-white/10 dark:text-white dark:hover:bg-white/20'}`}
+          >
+            <Smile size={21} />
+          </button>
         </div>
 
         {/* Right: Management */}
-        <div className="flex items-center gap-1.5 p-1.5">
+        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1.5 sm:p-1">
           {isHost && (
-            <button className="p-4 rounded-3xl text-foreground/40 dark:text-white/40 hover:text-foreground dark:hover:text-white hover:bg-foreground/5 dark:hover:bg-white/5 transition-all">
+            <button
+              aria-label="Layout"
+              title="Layout"
+              className="hidden h-auto w-auto place-items-center rounded-3xl p-4 text-foreground/40 transition-all hover:bg-foreground/5 hover:text-foreground sm:grid dark:text-white/40 dark:hover:bg-white/5 dark:hover:text-white"
+            >
               <Layout size={20} />
             </button>
           )}
-          <button className="p-4 rounded-3xl text-foreground/40 dark:text-white/40 hover:text-foreground dark:hover:text-white hover:bg-foreground/5 dark:hover:bg-white/5 transition-all">
+          <button
+            aria-label="Share stream"
+            title="Share stream"
+            className="hidden h-auto w-auto place-items-center rounded-3xl p-4 text-foreground/40 transition-all hover:bg-foreground/5 hover:text-foreground sm:grid dark:text-white/40 dark:hover:bg-white/5 dark:hover:text-white"
+          >
             <Share2 size={20} />
           </button>
           <button 
             onClick={() => setShowSettings(true)}
-            className="p-4 rounded-3xl text-foreground/40 dark:text-white/40 hover:text-foreground dark:hover:text-white hover:bg-foreground/5 dark:hover:bg-white/5 transition-all"
+            aria-label="Stream settings"
+            title="Stream settings"
+            className="grid h-10 w-10 place-items-center rounded-2xl text-foreground/40 transition-all hover:bg-foreground/5 hover:text-foreground sm:h-auto sm:w-auto sm:rounded-3xl sm:p-4 dark:text-white/40 dark:hover:bg-white/5 dark:hover:text-white"
           >
-            <Settings size={20} />
+            <Settings size={19} />
           </button>
         </div>
       </div>

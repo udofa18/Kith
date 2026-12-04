@@ -8,6 +8,7 @@ import { reminderService } from './services/reminderService';
 import { VoiceProvider, useVoice } from './contexts/VoiceContext';
 import { CallProvider } from './contexts/CallContext';
 import PersistentVoiceOverlay from './components/PersistentVoiceOverlay';
+import VoiceAudio from './components/VoiceAudio';
 import CallInterface from './components/call/CallInterface';
 import { LoadingBot } from './components/loading/LoadingBot';
 import { LiveKitRoom } from '@livekit/components-react';
@@ -316,6 +317,7 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
           onDisconnected={leaveVoice}
         >
           {mainContent}
+          <VoiceAudio />
         </LiveKitRoom>
       ) : mainContent}
     </LiveSessionWrapper>

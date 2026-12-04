@@ -175,6 +175,7 @@ export default function LiveStreamView({ communityId, channel, currentUserProfil
         connect
         audio={isHost}
         video={isHost}
+        options={{ adaptiveStream: true, dynacast: true }}
         onMediaDeviceFailure={() => toast.error('Allow camera and microphone access in your browser to go live.')}
         className="flex-1 flex flex-col min-h-0"
       >

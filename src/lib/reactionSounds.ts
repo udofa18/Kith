@@ -9,6 +9,13 @@
 
 export type ReactionSound = 'clap' | 'laugh' | 'drums' | 'fire';
 
+const SOUND_NAMES = new Set<ReactionSound>(['clap', 'laugh', 'drums', 'fire']);
+
+/** Guard untrusted payloads before using their value as a sound key. */
+export function isReactionSound(value: unknown): value is ReactionSound {
+  return typeof value === 'string' && SOUND_NAMES.has(value as ReactionSound);
+}
+
 interface ReactionFile {
   src: string;
   volume: number;

@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useLiveSession } from './contexts/LiveSessionContext';
-import { LiveKitRoom, RoomAudioRenderer } from '@livekit/components-react';
-import type { RoomOptions } from 'livekit-client';
+import { LiveKitRoom, RoomAudioRenderer, useRoomContext } from '@livekit/components-react';
+import type { Participant, RoomOptions } from 'livekit-client';
 import FloatingLiveSession from './components/live/FloatingLiveSession';
 import RoomParticipantPresence from './components/live/RoomParticipantPresence';
+import { isReactionSound, playReactionSound } from './lib/reactionSounds';
 
 /**
  * Only decode video that is actually on screen and stop publishing layers
@@ -14,6 +15,39 @@ const LIVE_ROOM_OPTIONS: RoomOptions = {
   adaptiveStream: true,
   dynacast: true,
 };
+
+/**
+ * Plays sound reactions for the whole room.
+ *
+ * It lives on the root room rather than the room page so a reaction is heard
+ * whether the viewer is on the live page, in the mini player or in Picture-in-
+ * Picture. The sender plays their own clip locally, so only remote packets are
+ * handled here.
+ */
+function ReactionSoundBridge() {
+  const room = useRoomContext();
+
+  useEffect(() => {
+    const onData = (payload: Uint8Array, participant?: Participant) => {
+      if (!participant) return;
+      try {
+        const data = JSON.parse(new TextDecoder().decode(payload));
+        if (data?.type === 'reaction' && isReactionSound(data.sound)) {
+          playReactionSound(data.sound);
+        }
+      } catch {
+        // Ignore malformed packets from older clients.
+      }
+    };
+
+    room.on('dataReceived', onData);
+    return () => {
+      room.off('dataReceived', onData);
+    };
+  }, [room]);
+
+  return null;
+}
 
 /**
  * One root LiveKit room for live sessions.
@@ -43,6 +77,7 @@ export default function LiveSessionWrapper({ children }: { children: React.React
       <RoomParticipantPresence />
       <FloatingLiveSession />
       <RoomAudioRenderer />
+      <ReactionSoundBridge />
     </LiveKitRoom>
   );
 }

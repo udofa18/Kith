@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '../firebase';
@@ -96,13 +96,13 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
   // Created on demand so a join that happens before the provider's effects run
   // can still ask other tabs first. The channel is intentionally not closed in
   // an effect cleanup: StrictMode remounts effects and would leave a dead one.
-  const getChannel = (): BroadcastChannel | null => {
+  const getChannel = useCallback((): BroadcastChannel | null => {
     if (typeof BroadcastChannel === 'undefined') return null;
     if (!channelRef.current) channelRef.current = new BroadcastChannel(LIVE_CHANNEL);
     return channelRef.current;
-  };
+  }, []);
 
-  const setSession = (newState: LiveSessionState | ((prev: LiveSessionState) => LiveSessionState)) => {
+  const setSession = useCallback((newState: LiveSessionState | ((prev: LiveSessionState) => LiveSessionState)) => {
     setSessionState(prev => {
       const next = typeof newState === 'function' ? newState(prev) : newState;
       try {
@@ -118,7 +118,7 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
       }
       return next;
     });
-  };
+  }, []);
 
   // Drop rooms persisted by older builds in the shared localStorage.
   useEffect(() => {
@@ -237,7 +237,7 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
 
   const [guestName, setGuestNameState] = useState<string>('');
 
-  const fetchSessionData = async (eventId: string, gName?: string) => {
+  const fetchSessionData = useCallback(async (eventId: string, gName?: string) => {
     // Display data is best-effort: the token endpoint is the authority on who
     // may join, so a room the viewer cannot read still has a chance to open.
     let localEvent: any = {};
@@ -285,14 +285,14 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
       console.error('Failed to fetch session data:', error);
       throw new Error(message);
     }
-  };
+  }, [guestName, setSession]);
 
   /**
    * Refuse to open a room another tab is already connected to. LiveKit allows
    * one connection per identity, so joining here would otherwise kick the other
    * tab and start a reconnect fight between the two.
    */
-  const claimRoom = async (eventId: string): Promise<boolean> => {
+  const claimRoom = useCallback(async (eventId: string): Promise<boolean> => {
     const channel = getChannel();
     if (!channel) return true;
 
@@ -311,20 +311,21 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
       channel.removeEventListener('message', onMessage);
     }
     return !alreadyOpen;
-  };
+  }, [getChannel]);
 
   /** Join a room. Rejects with the server's reason when access is denied. */
-  const startSession = async (eventId: string) => {
-    if (session.eventId === eventId && session.token) return;
+  const startSession = useCallback(async (eventId: string) => {
+    const current = sessionRef.current;
+    if (current.eventId === eventId && current.token) return;
     if (!(await claimRoom(eventId))) {
       throw new Error(
         'This live session is already open in another tab. Use that tab, or leave it there first.',
       );
     }
     await fetchSessionData(eventId);
-  };
+  }, [claimRoom, fetchSessionData]);
 
-  const minimizeSession = async () => {
+  const minimizeSession = useCallback(async () => {
     // If PiP is supported, try to request it immediately from this user gesture
     if ('documentPictureInPicture' in window) {
       try {
@@ -377,34 +378,36 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
       setSession(prev => ({ ...prev, isMinimized: true, isOverlayHidden: false, pipWindow: null }));
       return true;
     }
-  };
+  }, [setSession]);
 
-  const expandSession = () => {
-    if (session.pipWindow) {
-      session.pipWindow.close();
+  const expandSession = useCallback(() => {
+    const current = sessionRef.current;
+    if (current.pipWindow) {
+      current.pipWindow.close();
     }
     setSession(prev => ({ ...prev, isMinimized: false, isOverlayHidden: false, pipWindow: null }));
     // Bring window to focus
     window.focus();
-  };
+  }, [setSession]);
 
-  const hideOverlay = () => {
+  const hideOverlay = useCallback(() => {
     setSession(prev => ({ ...prev, isOverlayHidden: true }));
-  };
+  }, [setSession]);
 
-  const endSession = () => {
-    if (session.pipWindow) {
-      session.pipWindow.close();
+  const endSession = useCallback(() => {
+    const current = sessionRef.current;
+    if (current.pipWindow) {
+      current.pipWindow.close();
     }
     // Let any other tab mirror the end; they hold no token of their own.
     getChannel()?.postMessage({
       type: 'live-ended',
-      eventId: session.eventId,
+      eventId: current.eventId,
       instanceId: INSTANCE_ID,
     });
     try { sessionStorage.removeItem(SESSION_STORAGE_KEY); } catch { /* ignore */ }
-    setSessionState(emptySession(session.pipSettings));
-  };
+    setSessionState(emptySession(current.pipSettings));
+  }, [getChannel]);
 
   /**
    * End the room for everyone. The server verifies that the caller is the host
@@ -412,8 +415,8 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
    * deletes the LiveKit room. Local state is only cleared once the server has
    * accepted the request, so a failed call leaves the host in the room.
    */
-  const endSessionForEveryone = async (eventIdArg?: string) => {
-    const eventId = eventIdArg || session.eventId;
+  const endSessionForEveryone = useCallback(async (eventIdArg?: string) => {
+    const eventId = eventIdArg || sessionRef.current.eventId;
     if (!eventId) {
       endSession();
       return false;
@@ -437,25 +440,52 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
       console.error('Failed to end the live session:', error);
       return false;
     }
-  };
+  }, [endSession]);
 
   /**
    * Remember the name a guest chose. Joining is left to the caller (and its
    * loading/error UI) so a name change never silently swaps a live token.
    */
-  const setGuestName = (name: string) => {
+  const setGuestName = useCallback((name: string) => {
     setGuestNameState(name);
-  };
+  }, []);
 
-  const updatePipSettings = (settings: Partial<LiveSessionState['pipSettings']>) => {
+  const updatePipSettings = useCallback((settings: Partial<LiveSessionState['pipSettings']>) => {
     setSession(prev => ({
       ...prev,
       pipSettings: { ...prev.pipSettings, ...settings }
     }));
-  };
+  }, [setSession]);
+
+  const value = useMemo(
+    () => ({
+      session,
+      startSession,
+      minimizeSession,
+      expandSession,
+      hideOverlay,
+      endSession,
+      endSessionForEveryone,
+      guestName,
+      setGuestName,
+      updatePipSettings,
+    }),
+    [
+      session,
+      startSession,
+      minimizeSession,
+      expandSession,
+      hideOverlay,
+      endSession,
+      endSessionForEveryone,
+      guestName,
+      setGuestName,
+      updatePipSettings,
+    ],
+  );
 
   return (
-    <LiveSessionContext.Provider value={{ session, startSession, minimizeSession, expandSession, hideOverlay, endSession, endSessionForEveryone, guestName, setGuestName, updatePipSettings }}>
+    <LiveSessionContext.Provider value={value}>
       {children}
     </LiveSessionContext.Provider>
   );

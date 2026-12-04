@@ -1,142 +1,283 @@
-import { useTracks, ParticipantTile, GridLayout, VideoTrack } from '@livekit/components-react';
-import { Track } from 'livekit-client';
-import { motion, AnimatePresence } from 'motion/react';
-import { Maximize2, User, MicOff } from 'lucide-react';
+import { useState } from 'react';
+import { useTracks } from '@livekit/components-react';
+import type { TrackReferenceOrPlaceholder } from '@livekit/components-react';
+import { Track, type Participant } from 'livekit-client';
+import { MicOff, User } from 'lucide-react';
+import StageTile, { getParticipantPhoto } from './StageTile';
+import { useMediaQuery, useViewportOrientation } from '../../hooks/useViewportOrientation';
+import { cn } from '../../lib/cn';
 
 interface StreamStageProps {
   isHost: boolean;
   streamType: string;
+  hostId?: string;
 }
 
-export default function StreamStage({ isHost, streamType }: StreamStageProps) {
-  // Get all camera tracks
+const trackKey = (track: TrackReferenceOrPlaceholder) =>
+  `${track.participant.identity}:${track.source}`;
+
+/**
+ * The community stage. Phones get one focused speaker with a compact people
+ * strip, while tablets and desktops get a bounded grid. Screen shares always
+ * keep the stage and move cameras into a rail.
+ */
+export default function StreamStage({ isHost, streamType, hostId }: StreamStageProps) {
   const tracks = useTracks(
     [
-      Track.Source.Camera,
-      Track.Source.ScreenShare,
-    ]
+      { source: Track.Source.Camera, withPlaceholder: true },
+      { source: Track.Source.ScreenShare, withPlaceholder: false },
+    ],
+    { onlySubscribed: false },
   );
 
-  // Separate screen share from camera
-  const screenShareTrack = tracks.find(t => t.source === Track.Source.ScreenShare);
-  const cameraTracks = tracks.filter(t => t.source === Track.Source.Camera);
+  const portrait = useViewportOrientation();
+  const isTabletUp = useMediaQuery('(min-width: 768px)');
+  const isShort = useMediaQuery('(max-height: 520px)');
+  // Landscape phones are wide but short; treat them as compact, not tablets.
+  const compact = !isTabletUp || isShort;
 
-  if (tracks.length === 0) {
+  const [pinnedKey, setPinnedKey] = useState<string | null>(null);
+
+  const screenShareTrack = tracks.find(track => track.source === Track.Source.ScreenShare);
+  const cameraTracks = tracks.filter(track => track.source === Track.Source.Camera);
+
+  // Viewers join with camera and mic off. Keep them out of the stage so a
+  // broadcast with 200 watchers does not render 200 empty tiles.
+  const isOnStage = (participant: Participant) =>
+    participant.identity === hostId ||
+    (participant.isLocal &&
+      (isHost || participant.isCameraEnabled || participant.isMicrophoneEnabled)) ||
+    (streamType !== 'broadcast' &&
+      (participant.isCameraEnabled || participant.isMicrophoneEnabled || participant.isSpeaking));
+
+  const stageTracks = cameraTracks
+    .filter(track => isOnStage(track.participant))
+    .sort((a, b) => {
+      const hostDifference =
+        Number(b.participant.identity === hostId) - Number(a.participant.identity === hostId);
+      if (hostDifference) return hostDifference;
+      const cameraDifference =
+        Number(b.participant.isCameraEnabled) - Number(a.participant.isCameraEnabled);
+      if (cameraDifference) return cameraDifference;
+      return (a.participant.name || a.participant.identity).localeCompare(
+        b.participant.name || b.participant.identity,
+      );
+    });
+
+  const pinnedTrack = pinnedKey
+    ? stageTracks.find(track => trackKey(track) === pinnedKey)
+    : undefined;
+  const hostTrack = stageTracks.find(track => track.participant.identity === hostId);
+  const focusedTrack = screenShareTrack || pinnedTrack || hostTrack || stageTracks[0];
+  const focusedKey = focusedTrack ? trackKey(focusedTrack) : '';
+
+  if (!screenShareTrack && stageTracks.length === 0) {
     return (
-      <div className="w-full aspect-video rounded-[3rem] bg-foreground/5 dark:bg-zinc-900/50 border border-foreground/5 dark:border-white/5 flex flex-col items-center justify-center gap-6 shadow-3xl overflow-hidden relative group">
+      <div className="relative flex h-full w-full flex-col items-center justify-center gap-4 overflow-hidden rounded-2xl border border-foreground/5 bg-foreground/5 p-6 text-center shadow-3xl sm:gap-6 sm:rounded-[3rem] dark:border-white/5 dark:bg-zinc-900/50">
         <div className="absolute inset-0 bg-gradient-to-br from-primary/10 via-transparent to-purple-500/10" />
-        <div className="relative z-10 w-24 h-24 rounded-full bg-foreground/5 dark:bg-white/5 flex items-center justify-center text-foreground/20 dark:text-white/20">
-          <User size={48} />
+        <div className="relative z-10 grid h-16 w-16 place-items-center rounded-full bg-foreground/5 text-foreground/20 sm:h-24 sm:w-24 dark:bg-white/5 dark:text-white/20">
+          <User size={36} className="sm:hidden" />
+          <User size={48} className="hidden sm:block" />
         </div>
-        <div className="relative z-10 space-y-2">
-          <h3 className="text-xl font-bold text-foreground/50 dark:text-white/50">Waiting for live feed...</h3>
-          <p className="text-foreground/20 dark:text-white/20 text-sm">The broadcast will start as soon as the host is ready</p>
+        <div className="relative z-10 space-y-1.5">
+          <h3 className="text-base font-bold text-foreground/50 sm:text-xl dark:text-white/50">
+            Waiting for live feed...
+          </h3>
+          <p className="text-xs text-foreground/25 sm:text-sm dark:text-white/20">
+            The broadcast will start as soon as the host is ready
+          </p>
         </div>
       </div>
     );
   }
 
-  // Layout logic based on stream type and active screen share
+  // Screen share: the share owns the stage; cameras become a rail (or a
+  // horizontal strip when a portrait phone has no room beside it).
   if (screenShareTrack) {
+    const showBottomStrip = compact && portrait;
+
     return (
-      <div className="w-full h-full flex flex-col lg:flex-row gap-4 p-4 overflow-hidden">
-        {/* Main Screen Share */}
-        <div className="flex-[3] relative rounded-[2rem] overflow-hidden bg-black/5 dark:bg-black border border-foreground/10 dark:border-white/10 shadow-2xl">
-          <VideoTrack trackRef={screenShareTrack} className="w-full h-full object-contain" disablePictureInPicture playsInline />
-          <div className="absolute bottom-6 left-6 px-3 py-1 bg-primary text-white text-[10px] font-black uppercase rounded-lg z-10">
-            Screen Share
-          </div>
+      <div className={cn('flex h-full w-full min-h-0 gap-2', showBottomStrip ? 'flex-col' : 'flex-row')}>
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl">
+          <StageTile track={screenShareTrack} hostId={hostId} variant="focus" tileOrientation="landscape" />
         </div>
 
-        {/* Floating/Side Camera tiles */}
-        <div className="flex-1 flex lg:flex-col gap-4 overflow-x-auto lg:overflow-y-auto">
-          {cameraTracks.map(track => (
-            <div key={track.participant.sid} className="flex-shrink-0 aspect-video lg:w-full rounded-2xl overflow-hidden border border-foreground/10 dark:border-white/10 bg-foreground/5 dark:bg-zinc-900 relative">
-              <VideoTrack 
-                trackRef={track} 
-                className="w-full h-full object-cover"
-                style={{ transform: track.participant.isLocal ? 'scaleX(-1)' : 'none' }}
-                disablePictureInPicture
-                playsInline
-              />
-              <div className="absolute bottom-2 left-2 px-2 py-0.5 bg-background/60 dark:bg-black/60 backdrop-blur-md rounded-md text-[8px] text-foreground dark:text-white font-bold uppercase truncate max-w-[100px] z-10 flex items-center gap-1.5 border border-foreground/10 dark:border-white/10">
-                {track.participant.name || track.participant.identity}
-                {!track.participant.isMicrophoneEnabled && <MicOff size={8} className="text-rose-500" />}
+        {stageTracks.length > 0 && (
+          <div
+            className={cn(
+              'flex shrink-0 gap-2 overflow-auto',
+              showBottomStrip
+                ? 'h-20 flex-row pb-0.5'
+                : 'w-24 flex-col sm:w-32 lg:w-52',
+            )}
+          >
+            {stageTracks.map(track => (
+              <div
+                key={trackKey(track)}
+                className={cn(
+                  'relative shrink-0 overflow-hidden rounded-xl border border-white/10 bg-zinc-900',
+                  showBottomStrip ? 'aspect-video h-full' : 'aspect-video w-full',
+                )}
+              >
+                <StageTile track={track} hostId={hostId} variant="rail" tileOrientation="landscape" />
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (!focusedTrack) return null;
+
+  // Portrait phone: focused speaker + tappable people strip.
+  if (compact && portrait) {
+    const otherTracks = stageTracks.filter(track => trackKey(track) !== focusedKey);
+
+    return (
+      <div className="flex h-full w-full min-h-0 flex-col gap-2">
+        <div className="relative min-h-0 flex-1 overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl">
+          <StageTile track={focusedTrack} hostId={hostId} variant="focus" tileOrientation="portrait" />
+        </div>
+
+        {otherTracks.length > 0 && (
+          <div className="flex shrink-0 items-start gap-2 overflow-x-auto pb-1">
+            {otherTracks.map(track => {
+              const participant = track.participant;
+              const photo = getParticipantPhoto(participant);
+              const isTrackHost = participant.identity === hostId;
+              return (
+                <button
+                  key={trackKey(track)}
+                  type="button"
+                  onClick={() => setPinnedKey(trackKey(track))}
+                  className="flex w-14 shrink-0 flex-col items-center gap-1"
+                >
+                  <span
+                    className={cn(
+                      'relative grid h-11 w-11 place-items-center overflow-hidden rounded-full bg-white/10 text-sm font-bold uppercase text-white/75 ring-2 transition-all',
+                      participant.isSpeaking ? 'ring-emerald-400' : 'ring-white/10',
+                    )}
+                  >
+                    {photo ? (
+                      <img
+                        src={photo}
+                        alt=""
+                        className="h-full w-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      (participant.name || participant.identity || '?').slice(0, 1).toUpperCase()
+                    )}
+                    {!participant.isMicrophoneEnabled && (
+                      <span className="absolute -bottom-0.5 -right-0.5 grid h-4 w-4 place-items-center rounded-full bg-rose-500 text-white">
+                        <MicOff size={9} />
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={cn(
+                      'w-full truncate text-center text-[9px] font-semibold',
+                      isTrackHost ? 'text-amber-400' : 'text-foreground/60 dark:text-white/60',
+                    )}
+                  >
+                    {isTrackHost ? 'Host' : participant.name || 'Guest'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Landscape phone: focused speaker + fixed-width camera filmstrip.
+  if (compact) {
+    const otherTracks = stageTracks.filter(track => trackKey(track) !== focusedKey);
+
+    return (
+      <div className="flex h-full w-full min-h-0 gap-2">
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl">
+          <StageTile track={focusedTrack} hostId={hostId} variant="focus" tileOrientation="landscape" />
+        </div>
+
+        {otherTracks.length > 0 && (
+          <div className="flex w-24 shrink-0 flex-col gap-2 overflow-y-auto pb-0.5">
+            {otherTracks.map(track => (
+              <div
+                key={trackKey(track)}
+                className="relative aspect-video w-full shrink-0 overflow-hidden rounded-xl border border-white/10 bg-zinc-900"
+              >
+                <StageTile
+                  track={track}
+                  hostId={hostId}
+                  variant="rail"
+                  tileOrientation="landscape"
+                  selected={trackKey(track) === pinnedKey}
+                  onSelect={() => setPinnedKey(trackKey(track))}
+                />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // Tablet / desktop: a bounded grid that fills the stage without overlapping.
+  if (stageTracks.length === 1) {
+    return (
+      <div className="flex h-full w-full min-h-0 items-center justify-center">
+        <div className="relative aspect-video max-h-full w-full max-w-5xl overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl">
+          <StageTile track={stageTracks[0]} hostId={hostId} variant="focus" tileOrientation="landscape" />
         </div>
       </div>
     );
   }
 
-  // Standard multi-guest or broadcast layout
-  return (
-    <div className="w-full h-full relative p-4 flex items-center justify-center">
-      <AnimatePresence mode="popLayout">
-        <motion.div 
-          layout
-          className={`grid gap-6 w-full ${
-            cameraTracks.length === 1 ? 'max-w-4xl aspect-video' : 
-            cameraTracks.length === 2 ? 'grid-cols-1 md:grid-cols-2 max-w-6xl aspect-[16/9]' :
-            'grid-cols-2 lg:grid-cols-3 max-w-7xl'
-          }`}
-        >
-          {cameraTracks.map((track, i) => (
-            <motion.div
-              layout
-              key={track.participant.sid}
-              initial={{ opacity: 0, scale: 0.9 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ delay: i * 0.1 }}
-              className="relative aspect-video rounded-[2.5rem] overflow-hidden border border-foreground/10 dark:border-white/10 bg-foreground/5 dark:bg-zinc-900 shadow-2xl group"
-            >
-              <VideoTrack 
-                trackRef={track} 
-                className="w-full h-full object-cover"
-                // Disable mirroring for everyone by default to avoid confusion
-                // Most pro tools don't mirror the output, only the preview.
-                style={{ transform: track.participant.isLocal ? 'scaleX(-1)' : 'none' }}
-                disablePictureInPicture
-                playsInline
-              />
-              
-              {/* Overlay per tile */}
-              <div className="absolute inset-x-0 bottom-0 p-6 bg-gradient-to-t from-background/80 dark:from-black/80 to-transparent opacity-0 group-hover:opacity-100 transition-opacity">
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full border border-foreground/10 dark:border-white/20 overflow-hidden bg-foreground/5 dark:bg-zinc-800">
-                    <img 
-                      src={`https://api.dicebear.com/7.x/avataaars/svg?seed=${track.participant.identity}`} 
-                      className="w-full h-full object-cover" 
-                      alt="" 
-                    />
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-foreground dark:text-white font-bold text-xs">{track.participant.name || 'Anonymous'}</span>
-                    <span className="text-[10px] text-foreground/60 dark:text-white/60 font-medium uppercase tracking-wider">
-                      {i === 0 ? 'Speaker' : 'Guest'}
-                    </span>
-                  </div>
-                </div>
-              </div>
+  if (stageTracks.length === 2) {
+    return (
+      <div className="flex h-full w-full min-h-0 flex-col gap-2 sm:flex-row sm:gap-3 lg:gap-4">
+        {stageTracks.map(track => (
+          <div
+            key={trackKey(track)}
+            className="relative min-h-0 flex-1 overflow-hidden rounded-2xl border border-white/10 bg-black shadow-2xl"
+          >
+            <StageTile
+              track={track}
+              hostId={hostId}
+              variant="grid"
+              tileOrientation={portrait ? 'portrait' : 'landscape'}
+            />
+          </div>
+        ))}
+      </div>
+    );
+  }
 
-              {/* Status badges */}
-              <div className="absolute top-4 right-4 flex gap-2">
-                {!track.participant.isMicrophoneEnabled && (
-                  <div className="p-2 bg-rose-500/80 backdrop-blur-md rounded-xl text-white shadow-lg">
-                    <MicOff size={14} />
-                  </div>
-                )}
-                {track.participant.isSpeaking && (
-                  <div className="px-2 py-1 bg-green-500 rounded-lg shadow-lg animate-bounce items-center flex">
-                    <div className="w-2 h-2 rounded-full bg-white" />
-                  </div>
-                )}
-              </div>
-            </motion.div>
-          ))}
-        </motion.div>
-      </AnimatePresence>
+  const columns =
+    stageTracks.length <= 4
+      ? 'grid-cols-2'
+      : stageTracks.length <= 6
+        ? 'grid-cols-2 lg:grid-cols-3'
+        : 'grid-cols-2 lg:grid-cols-3 xl:grid-cols-4';
+
+  return (
+    <div className={cn('grid h-full w-full min-h-0 auto-rows-fr gap-2 sm:gap-3 lg:gap-4', columns)}>
+      {stageTracks.map(track => (
+        <div
+          key={trackKey(track)}
+          className="relative min-h-0 overflow-hidden rounded-xl border border-white/10 bg-black shadow-xl sm:rounded-2xl"
+        >
+          <StageTile
+            track={track}
+            hostId={hostId}
+            variant="grid"
+            tileOrientation={portrait ? 'portrait' : 'landscape'}
+          />
+        </div>
+      ))}
     </div>
   );
 }

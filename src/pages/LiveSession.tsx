@@ -144,6 +144,15 @@ export default function LiveSession() {
   // session afterwards (disconnect, host end) should navigate away; a failed
   // join should show the error instead.
   const joinedRef = useRef(false);
+  // Room-end signals can arrive from several listeners at once (Firestore
+  // session status, host presence and the LiveKit disconnect). Run the exit
+  // path exactly once so participants do not get a stack of end toasts.
+  const endedForRef = useRef<string | null>(null);
+  // Set while this tab is calling the end API itself, so its own session
+  // update does not look like someone else ended the room.
+  const endingByMeRef = useRef(false);
+  // Millisecond timestamps collide when several people join or leave together.
+  const notificationSeq = useRef(0);
 
   useEffect(() => {
     const media = window.matchMedia('(min-width: 1024px)');
@@ -279,7 +288,7 @@ export default function LiveSession() {
   }, [event]);
 
   const addNotification = (message: string, type: 'info' | 'hand' | 'join' | 'leave' | 'gift' = 'info', isLocal: boolean = false) => {
-    const id = Date.now();
+    const id = (notificationSeq.current += 1);
     setNotifications(prev => [...prev, { id, message, type }]);
     
     if (type === 'hand' && !isLocal) {
@@ -293,23 +302,48 @@ export default function LiveSession() {
     }, 5000);
   };
 
+  /**
+   * Leave the room once, no matter how many end signals arrive. The session
+   * document, the host heartbeat and the LiveKit disconnect all fire during a
+   * host-initiated end; without this guard each one queued another toast.
+   */
+  const handleSessionEnded = useCallback(
+    (message?: string) => {
+      if (!eventId || endedForRef.current === eventId) return;
+      // This tab pressed "End room"; its own request is not a surprise.
+      if (endingByMeRef.current) return;
+      endedForRef.current = eventId;
+      setNotifications([]);
+      if (message) toast.error(message);
+      endSession();
+      navigate(exitHref, { replace: true });
+    },
+    [eventId, endSession, navigate, exitHref],
+  );
+
   useEffect(() => {
     if (!isInstantLiveSession(event) || !event?.expiresAt) return;
 
     const endSessionFunc = async () => {
+      if (endedForRef.current === eventId) return;
       if (canManage && !ending) {
         setEnding(true);
+        endingByMeRef.current = true;
         try {
-          await endSessionForEveryone(eventId);
+          const endedNow = await endSessionForEveryone(eventId);
+          if (!endedNow) return;
+          endedForRef.current = eventId;
+          setNotifications([]);
           toast('The room has wrapped up');
           navigate(exitHref, { replace: true });
         } catch (error) {
           console.error("Error auto-ending session:", error);
+        } finally {
+          endingByMeRef.current = false;
+          setEnding(false);
         }
       } else if (!canManage) {
-        toast('The room has wrapped up');
-        endSession();
-        navigate(exitHref, { replace: true });
+        handleSessionEnded('The room has wrapped up');
       }
     };
 
@@ -324,24 +358,23 @@ export default function LiveSession() {
     const interval = setInterval(tick, 1000);
 
     return () => clearInterval(interval);
-  }, [event?.expiresAt, event?.isInstant, event?.type, eventId, canManage, ending, endSessionForEveryone, endSession, navigate, exitHref]);
+  }, [event?.expiresAt, event?.isInstant, event?.type, eventId, canManage, ending, endSessionForEveryone, handleSessionEnded, navigate, exitHref]);
 
   useEffect(() => {
-    if (!eventId || canManage) return;
+    if (!eventId) return;
 
     const unsubscribe = onSnapshot(doc(db, 'eventSessions', eventId), (snap) => {
-      if (snap.exists()) {
-        const sessionData = snap.data();
-        if (sessionData.status === 'ended') {
-          toast.error('The host or co-host has ended this session');
-          endSession();
-          navigate(exitHref, { replace: true });
-        }
+      if (snap.exists() && snap.data().status === 'ended') {
+        handleSessionEnded(
+          canManage
+            ? 'This session has ended'
+            : 'The host or co-host has ended this session',
+        );
       }
     });
 
     return () => unsubscribe();
-  }, [eventId, canManage, endSession, navigate, exitHref]);
+  }, [eventId, canManage, handleSessionEnded]);
 
   // If the host disappears (closed tab, lost connection, crashed browser), the
   // heartbeat goes stale. Attendees should leave instead of waiting in a room
@@ -349,10 +382,8 @@ export default function LiveSession() {
   useEffect(() => {
     if (!eventId || canManage || !event?.hostId) return;
 
-    let left = false;
     let sawActive = false;
     const unsubscribe = onSnapshot(doc(db, 'liveStatus', event.hostId), (snap) => {
-      if (left) return;
       const data = snap.data();
       const active = snap.exists() && data?.active === true;
 
@@ -360,10 +391,7 @@ export default function LiveSession() {
         // The document is created when the host starts. If it disappears after
         // we've seen it, the host ended the room.
         if (!sawActive) return;
-        left = true;
-        toast.error('The host has ended this session');
-        endSession();
-        navigate(exitHref, { replace: true });
+        handleSessionEnded('The host has ended this session');
         return;
       }
 
@@ -371,14 +399,11 @@ export default function LiveSession() {
       const beat = typeof data.heartbeatAt === 'number' ? data.heartbeatAt : null;
       if (beat === null || Date.now() - beat <= LIVE_HEARTBEAT_STALE_MS) return;
 
-      left = true;
-      toast.error('The host lost connection, so this room has closed');
-      endSession();
-      navigate(exitHref, { replace: true });
+      handleSessionEnded('The host lost connection, so this room has closed');
     });
 
     return () => unsubscribe();
-  }, [eventId, canManage, event?.hostId, endSession, navigate, exitHref]);
+  }, [eventId, canManage, event?.hostId, handleSessionEnded]);
 
   const handleMinimize = async () => {
     await minimizeSession();
@@ -399,14 +424,18 @@ export default function LiveSession() {
 
   const handleEndForEveryone = async () => {
     setEnding(true);
+    endingByMeRef.current = true;
     try {
       const ended = await endSessionForEveryone(eventId);
       if (!ended) {
         toast.error('Could not end the session. You are still live.');
         return;
       }
+      endedForRef.current = eventId;
+      setNotifications([]);
       navigate(exitHref, { replace: true });
     } finally {
+      endingByMeRef.current = false;
       setEnding(false);
     }
   };
@@ -923,8 +952,15 @@ function ParticipantListener({
   onGift: (announcement: LiveGiftAnnouncement) => void;
 }) {
   const room = useRoomContext();
+  const { session } = useLiveSession();
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
   const lastHandRaiseRef = useRef<Record<string, boolean>>({});
   const presentRef = useRef<Set<string>>(new Set());
+  // Leaving is delayed briefly so a mass disconnect (the host ending the room
+  // deletes the LiveKit room for everyone) does not produce one "left the
+  // room" banner per participant before the page has a chance to close.
+  const leaveTimersRef = useRef<Map<string, number>>(new Map());
   const handlersRef = useRef({ onHandRaise, onJoin, onLeave, onGift });
 
   // The page passes inline callbacks, so keep them in a ref rather than
@@ -939,8 +975,19 @@ function ParticipantListener({
     // the first couple of seconds.
     presentRef.current = new Set(room.remoteParticipants.keys());
     const settleUntil = Date.now() + 2500;
+    const roomId = room.name;
+    const leaveTimers = leaveTimersRef.current;
+
+    const cancelPendingLeave = (identity: string) => {
+      const timer = leaveTimers.get(identity);
+      if (timer === undefined) return;
+      window.clearTimeout(timer);
+      leaveTimers.delete(identity);
+    };
 
     const handleConnected = (participant: Participant) => {
+      // A reconnect within the leave delay means the person never really left.
+      cancelPendingLeave(participant.identity);
       if (presentRef.current.has(participant.identity)) return;
       presentRef.current.add(participant.identity);
       if (Date.now() < settleUntil) return;
@@ -950,7 +997,21 @@ function ParticipantListener({
     const handleDisconnected = (participant: Participant) => {
       if (!presentRef.current.has(participant.identity)) return;
       presentRef.current.delete(participant.identity);
-      handlersRef.current.onLeave(participant.name || 'Someone', participant.identity);
+      const identity = participant.identity;
+      const name = participant.name || 'Someone';
+      cancelPendingLeave(identity);
+
+      const timer = window.setTimeout(() => {
+        leaveTimers.delete(identity);
+        const live = sessionRef.current;
+        // The room already ended (or switched): this is teardown, not someone
+        // walking out, so stay quiet.
+        if (room.state !== ConnectionState.Connected) return;
+        if (!live.isActive) return;
+        if (roomId && live.eventId && live.eventId !== roomId) return;
+        handlersRef.current.onLeave(name, identity);
+      }, 1500);
+      leaveTimers.set(identity, timer);
     };
 
     // LiveKit passes the PREVIOUS metadata as the first argument; the
@@ -995,6 +1056,8 @@ function ParticipantListener({
     room.on('dataReceived', handleData);
 
     return () => {
+      leaveTimers.forEach(timer => window.clearTimeout(timer));
+      leaveTimers.clear();
       room.off('participantMetadataChanged', handleMetadataChanged);
       room.off('participantConnected', handleConnected);
       room.off('participantDisconnected', handleDisconnected);
@@ -2134,6 +2197,9 @@ function CustomControlBar({
         JSON.stringify({
           type: 'reaction',
           emoji,
+          // Sound reactions should reach every screen in the room; the sender
+          // already plays the clip locally, so remote clients play it on receipt.
+          ...(sound ? { sound } : {}),
           name: meRef.current.name,
           photo: meRef.current.photo,
         }),

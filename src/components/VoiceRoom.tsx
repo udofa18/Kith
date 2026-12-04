@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Hand, MessageSquare, Mic, MicOff, PhoneOff, Smile, WifiOff, X } from 'lucide-react';
-import { Chat, useConnectionState, useDataChannel, useIsSpeaking, useLocalParticipant, useParticipants } from '@livekit/components-react';
-import { ConnectionState, type Participant } from 'livekit-client';
+import { Hand, MessageSquare, Mic, MicOff, PhoneOff, Smile, Volume2, WifiOff, X } from 'lucide-react';
+import { Chat, useConnectionState, useDataChannel, useIsSpeaking, useLocalParticipant, useParticipants, useRoomContext } from '@livekit/components-react';
+import { ConnectionState, RoomEvent, type Participant } from 'livekit-client';
 import { doc, updateDoc } from 'firebase/firestore';
 import { toast } from 'react-hot-toast';
 import { db } from '../firebase';
@@ -29,10 +29,28 @@ export default function VoiceRoom({ communityId, channelId, channelName, mode, o
   const { localParticipant, isMicrophoneEnabled } = useLocalParticipant();
   const participants = useParticipants();
   const state = useConnectionState();
+  const room = useRoomContext();
   const [showChat, setShowChat] = useState(false);
   const [showReactions, setShowReactions] = useState(false);
   const [handRaised, setHandRaised] = useState(false);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const [floating, setFloating] = useState<{ id: string; emoji: string; x: number }[]>([]);
+
+  // Browsers can block remote audio until a gesture. Keep the room quiet-proof:
+  // if playback is refused, offer an explicit tap-to-listen control.
+  useEffect(() => {
+    const onPlaybackChanged = () => setAudioBlocked(!room.canPlaybackAudio);
+    room.on(RoomEvent.AudioPlaybackStatusChanged, onPlaybackChanged);
+    return () => {
+      room.off(RoomEvent.AudioPlaybackStatusChanged, onPlaybackChanged);
+    };
+  }, [room]);
+
+  const startAudio = () => {
+    room.startAudio()
+      .then(() => setAudioBlocked(!room.canPlaybackAudio))
+      .catch(() => toast.error('Allow audio playback in your browser to hear the room.'));
+  };
 
   const float = (emoji: string) => {
     const id = Math.random().toString(36).slice(2);
@@ -74,6 +92,14 @@ export default function VoiceRoom({ communityId, channelId, channelName, mode, o
             </p>
             <h2 className="text-lg font-bold truncate">{channelName || 'Voice'}</h2>
             <p className="text-sm text-foreground/55">{status}</p>
+            {audioBlocked && (
+              <button
+                onClick={startAudio}
+                className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-600 transition-colors hover:bg-amber-500/25 dark:text-amber-400"
+              >
+                <Volume2 size={14} /> Tap to hear the room
+              </button>
+            )}
           </div>
         </div>
 
