@@ -9,6 +9,7 @@ import { queueAudit, useMembership } from '../../lib/communityRoles';
 import Avatar from '../ui/Avatar';
 import UserHoverCard from '../UserHoverCard';
 import VerifiedBadge from '../VerifiedBadge';
+import { PremiumMark, PremiumName } from '../PremiumName';
 import MemberActionModal from './MemberActionModal';
 
 const PAGE = 50;
@@ -112,7 +113,21 @@ export default function CommunityMembers({ communityId, members, roles, now }: P
                 </span>
               </UserHoverCard>
               <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-1 text-sm font-medium"><span className="truncate">{nameOf(m)}</span><VerifiedBadge verified={m.user?.verified} /></p>
+                <p className="flex items-center gap-1 text-sm font-medium">
+                  <PremiumName
+                    name={nameOf(m)}
+                    userId={m.id}
+                    isPremium={m.user?.isPremium === true}
+                    premiumStyle={m.user?.premiumStyle}
+                    className="truncate"
+                  />
+                  <VerifiedBadge verified={m.user?.verified} />
+                  <PremiumMark
+                    userId={m.id}
+                    isPremium={m.user?.isPremium === true}
+                    premiumStyle={m.user?.premiumStyle}
+                  />
+                </p>
                 <p className="text-xs text-foreground/50 truncate">
                   {m.user?.username ? `@${m.user.username}` : ''}{m.user?.username && ' · '}Joined {formatDate(m.joinedAt, 'MMM d, yyyy')}{!isOnline(m) && presence ? ` · ${presence}` : ''}
                 </p>

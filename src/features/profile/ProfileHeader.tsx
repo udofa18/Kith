@@ -11,6 +11,12 @@ import Avatar from '../../components/ui/Avatar';
 import LivePeek from '../../components/live/LivePeek';
 import { useLiveStatus } from '../../contexts/LiveStatusContext';
 import VerifiedBadge from '../../components/VerifiedBadge';
+import {
+  PremiumMark,
+  PremiumName,
+  premiumPillClass,
+  useUserPremium,
+} from '../../components/PremiumName';
 import { activeStreak } from '../shiplog/streak';
 import { fetchUserStatuses, isSeen, type StatusGroup } from '../status/api';
 import StatusViewer from '../status/StatusViewer';
@@ -47,6 +53,7 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing, 
   const { id, data: u } = profile;
   const isMe = me === id;
   const name = displayName(u);
+  const premium = useUserPremium(id, u.isPremium === true, u.premiumStyle);
   const liveEvent = useLiveStatus().liveFor(id);
   const viewerFollows = Boolean(relationship?.youFollow);
   const followsViewer = Boolean(relationship?.followsYou);
@@ -156,6 +163,9 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing, 
       {/* Cover */}
       <div className="relative aspect-[3/1] max-h-[240px] w-full overflow-hidden bg-black/5 dark:bg-white/5" style={cover ? undefined : { background: fallbackCover(id) }}>
         {cover && <img src={cover} alt="" className="w-full h-full object-cover" referrerPolicy="no-referrer" />}
+        {premium.isPremium && (
+          <span className={`premium-cover-overlay premium-cover-overlay--${premium.style}`} aria-hidden />
+        )}
         {isMe && (
           <>
             <button
@@ -178,7 +188,15 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing, 
             onClick={() => statusGroup && setViewingStatus(true)}
             disabled={!statusGroup}
             aria-label={statusGroup ? `View ${name}'s status` : undefined}
-            className={`relative z-10 -mt-12 sm:-mt-16 rounded-full p-[3px] shrink-0 ${statusGroup ? (statusGroup.items.every(s => isSeen(s.id)) ? 'bg-black/15 dark:bg-white/25' : 'bg-gradient-to-tr from-primary via-fuchsia-500 to-amber-400') : 'bg-background'} disabled:cursor-default`}
+            className={`relative z-10 -mt-12 sm:-mt-16 rounded-full p-[3px] shrink-0 ${
+              statusGroup
+                ? statusGroup.items.every(s => isSeen(s.id))
+                  ? 'bg-black/15 dark:bg-white/25'
+                  : 'bg-gradient-to-tr from-primary via-fuchsia-500 to-amber-400'
+                : premium.isPremium
+                  ? 'premium-avatar-ring'
+                  : 'bg-background'
+            } disabled:cursor-default`}
           >
             <span className="block rounded-full p-[3px] bg-background">
               <span className="block sm:hidden"><Avatar src={photoOf(u)} seed={id} size={84} alt={name} /></span>
@@ -236,8 +254,15 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing, 
         {/* Identity */}
         <div className="mt-3">
           <h1 className="flex items-center gap-1.5 text-xl sm:text-2xl font-bold leading-tight">
-            <span className="truncate">{name}</span>
+            <PremiumName
+              name={name}
+              userId={id}
+              isPremium={u.isPremium === true}
+              premiumStyle={u.premiumStyle}
+              className="truncate"
+            />
             <VerifiedBadge verified={!!u.verified} size={20} />
+            <PremiumMark userId={id} isPremium={u.isPremium === true} premiumStyle={u.premiumStyle} size={15} />
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-[15px] text-black/50 dark:text-white/50">
             {u.username && <span>@{u.username}</span>}
@@ -254,6 +279,7 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing, 
                 Live now
               </LivePeek>
             )}
+            {premium.isPremium && <span className={premiumPillClass(premium.style)}>Premium</span>}
             {u.accountType === 'brand' && <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-xs font-medium">Brand</span>}
             {u.userType === 'creator' && <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-xs font-medium">Creator</span>}
             {availableForWork && <span className="px-2 py-0.5 rounded-full bg-success/12 text-xs font-medium text-success">Available for work</span>}

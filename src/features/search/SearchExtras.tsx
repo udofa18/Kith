@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import Avatar from '../../components/ui/Avatar';
 import VerifiedBadge from '../../components/VerifiedBadge';
+import { PremiumMark, PremiumName } from '../../components/PremiumName';
 import { searchPeople, searchTopics } from './api';
 
 /** People and topics matching a text search, shown above the post results. */
@@ -38,7 +39,17 @@ export default function SearchExtras({ term }: { term: string }) {
             >
               <Avatar src={p.photo} seed={p.id} size={44} />
               <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-1 font-semibold truncate">{p.displayName}<VerifiedBadge verified={p.verified} /></p>
+                <p className="flex items-center gap-1 font-semibold truncate">
+                  <PremiumName
+                    name={p.displayName}
+                    userId={p.id}
+                    isPremium={p.isPremium}
+                    premiumStyle={p.premiumStyle}
+                    className="truncate"
+                  />
+                  <VerifiedBadge verified={p.verified} />
+                  <PremiumMark userId={p.id} isPremium={p.isPremium} premiumStyle={p.premiumStyle} />
+                </p>
                 {p.username && <p className="text-sm text-black/50 dark:text-white/50 truncate">@{p.username}</p>}
                 {p.bio && <p className="text-sm text-black/70 dark:text-white/70 line-clamp-1">{p.bio}</p>}
               </div>

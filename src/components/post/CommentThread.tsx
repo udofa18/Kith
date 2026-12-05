@@ -16,6 +16,7 @@ import { searchPeople, type PersonResult } from '../../features/search/api';
 import UserHoverCard from '../UserHoverCard';
 import { LoadingBot } from '../loading/LoadingBot';
 import VerifiedBadge from '../VerifiedBadge';
+import { PremiumMark, PremiumName } from '../PremiumName';
 import ConfirmModal from '../ConfirmModal';
 import Avatar from '../ui/Avatar';
 import { renderRichText } from '../../lib/richText';
@@ -550,8 +551,11 @@ function CommentRow({ comment, isReply, isAuthor, isMine, liked, canMarkHelpful,
       </UserHoverCard>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5 text-sm leading-tight">
-          <Link to={`/creators/${comment.authorUid}`} className="font-semibold hover:underline truncate">{comment.authorName}</Link>
+          <Link to={`/creators/${comment.authorUid}`} className="font-semibold hover:underline truncate">
+            <PremiumName name={comment.authorName} userId={comment.authorUid} className="truncate" />
+          </Link>
           <VerifiedBadge userId={comment.authorUid} />
+          <PremiumMark userId={comment.authorUid} />
           {isAuthor && <span className="px-1.5 py-px rounded-md bg-primary/10 text-primary text-[11px] font-medium">Author</span>}
           <span className="text-black/40 dark:text-white/40">· {timeAgo(comment.createdAt)}</span>
           {isMine && (

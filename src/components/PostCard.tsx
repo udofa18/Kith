@@ -17,6 +17,7 @@ import ReportModal from './ReportModal';
 import { toast } from 'react-hot-toast';
 import { updateDailyStats } from '../lib/stats';
 import VerifiedBadge from './VerifiedBadge';
+import { PremiumMark, PremiumName } from './PremiumName';
 import { useCurrentUser } from '../contexts/CurrentUserContext';
 import { useLiveStatus } from '../contexts/LiveStatusContext';
 import LivePeek from './live/LivePeek';
@@ -763,8 +764,19 @@ export default function PostCard({ post, onPostDeleted, isDetailView = false, co
             <div className="flex flex-wrap items-center gap-x-1.5 min-w-0 text-[15px] leading-snug">
                 <UserHoverCard userId={post.authorUid}>
                   <Link to={`/creators/${post.authorUid}`} className="font-semibold hover:underline text-black dark:text-white flex items-center gap-1 min-w-0">
-                    <span className="truncate">{authorProfile?.displayName || post.authorName}</span>
+                    <PremiumName
+                      name={authorProfile?.displayName || post.authorName}
+                      userId={post.authorUid}
+                      isPremium={authorProfile?.isPremium === true}
+                      premiumStyle={authorProfile?.premiumStyle}
+                      className="truncate"
+                    />
                     <VerifiedBadge userId={post.authorUid} verified={authorProfile?.verified} />
+                    <PremiumMark
+                      userId={post.authorUid}
+                      isPremium={authorProfile?.isPremium === true}
+                      premiumStyle={authorProfile?.premiumStyle}
+                    />
                   </Link>
                 </UserHoverCard>
               {authorProfile?.username && (

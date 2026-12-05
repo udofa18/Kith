@@ -19,6 +19,7 @@ import FeedEmpty from './FeedEmpty';
 import PageHeader from '../../../components/ui/PageHeader';
 import LiveNowRow from './LiveNowRow';
 import AwayDigest from './AwayDigest';
+import PremiumUpsellCard from './PremiumUpsellCard';
 import CreateInstantSessionModal from '../../../components/CreateInstantSessionModal';
 
 export function tabFromParams(params: URLSearchParams, fallback: FeedTab = 'foryou'): FeedTab {
@@ -198,6 +199,8 @@ export default function FeedPage() {
           ) : signInPrompt}
         </>
       )}
+
+      {tab !== 'search' && uid && <PremiumUpsellCard />}
 
       {tab === 'following' && !uid ? null : (
         <FeedList

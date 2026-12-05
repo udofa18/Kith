@@ -23,6 +23,9 @@ import {
   getOrderStatus,
   getLoveContributionStatus,
   cancelCommunityMembership,
+  cancelPlatformSubscription,
+  getMyPremium,
+  reconcilePlatformSubscriptions,
   handlePaystackWebhook,
   handleStripeWebhook,
   startConnectOnboarding,
@@ -297,6 +300,14 @@ export function createApiApp() {
     const { status, body } = await cancelCommunityMembership(req.body, req.headers.authorization);
     res.status(status).json(body);
   });
+  app.get('/api/payments/premium', async (req, res) => {
+    const { status, body } = await getMyPremium(req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/payments/cancel-premium', async (req, res) => {
+    const { status, body } = await cancelPlatformSubscription(req.body, req.headers.authorization);
+    res.status(status).json(body);
+  });
   app.get('/api/payments/community/subscriptions', async (req, res) => {
     const communityId = typeof req.query.communityId === 'string' ? req.query.communityId : '';
     const { status, body } = await getCommunityPaidMembers(communityId, req.headers.authorization);
@@ -314,14 +325,22 @@ export function createApiApp() {
   app.get('/api/payments/community/reconcile', async (req, res) => {
     const denied = cronDenied(req);
     if (denied) return sendDenied(res, denied);
-    const { status, body } = await reconcileCommunityMemberships();
-    res.status(status).json(body);
+    const [community, premium] = await Promise.all([
+      reconcileCommunityMemberships(),
+      reconcilePlatformSubscriptions(),
+    ]);
+    const status = community.status !== 200 ? community.status : premium.status;
+    res.status(status).json({ ...community.body, premium: premium.body });
   });
   app.post('/api/payments/community/reconcile', async (req, res) => {
     const denied = cronDenied(req);
     if (denied) return sendDenied(res, denied);
-    const { status, body } = await reconcileCommunityMemberships();
-    res.status(status).json(body);
+    const [community, premium] = await Promise.all([
+      reconcileCommunityMemberships(),
+      reconcilePlatformSubscriptions(),
+    ]);
+    const status = community.status !== 200 ? community.status : premium.status;
+    res.status(status).json({ ...community.body, premium: premium.body });
   });
   app.get('/api/payments/download', async (req, res) => {
     const productId = typeof req.query.productId === 'string' ? req.query.productId : '';

@@ -51,7 +51,16 @@ export default function NewMessageDialog({ me, onPick, onClose }: {
 
   const people: PersonResult[] = debounced.length >= 2
     ? results.filter(p => p.id !== me)
-    : following.map((u: any) => ({ id: u.id, username: u.username || '', displayName: nameOf(u), photo: photoOf(u), bio: u.bio || '', verified: !!u.verified }));
+    : following.map((u: any) => ({
+        id: u.id,
+        username: u.username || '',
+        displayName: nameOf(u),
+        photo: photoOf(u),
+        bio: u.bio || '',
+        verified: !!u.verified,
+        isPremium: u.isPremium === true,
+        premiumStyle: typeof u.premiumStyle === 'string' ? u.premiumStyle : null,
+      }));
 
   return createPortal(
     <div className="fixed inset-0 z-[90] flex sm:items-start justify-center bg-black/50 backdrop-blur-sm sm:pt-[10vh]" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>

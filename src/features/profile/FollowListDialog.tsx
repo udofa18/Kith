@@ -6,6 +6,7 @@ import { X } from 'lucide-react';
 import Avatar from '../../components/ui/Avatar';
 import { LoadingBot } from '../../components/loading/LoadingBot';
 import VerifiedBadge from '../../components/VerifiedBadge';
+import { PremiumMark, PremiumName } from '../../components/PremiumName';
 import { fetchFollowList } from './api';
 import FollowButton from './FollowButton';
 
@@ -79,7 +80,17 @@ export default function FollowListDialog({ userId, name, kind, onKindChange, onC
             <Link key={p.id} to={`/creators/${p.id}`} onClick={onClose} className="flex items-center gap-3 px-4 py-3 hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors">
               <Avatar src={p.photo} seed={p.id} size={44} />
               <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-1 font-semibold truncate">{p.name}<VerifiedBadge verified={p.verified} /></p>
+                <p className="flex items-center gap-1 font-semibold truncate">
+                  <PremiumName
+                    name={p.name}
+                    userId={p.id}
+                    isPremium={p.isPremium}
+                    premiumStyle={p.premiumStyle}
+                    className="truncate"
+                  />
+                  <VerifiedBadge verified={p.verified} />
+                  <PremiumMark userId={p.id} isPremium={p.isPremium} premiumStyle={p.premiumStyle} />
+                </p>
                 {p.username && <p className="text-sm text-black/50 dark:text-white/50 truncate">@{p.username}</p>}
                 {p.bio && <p className="text-sm text-black/70 dark:text-white/70 line-clamp-1">{p.bio}</p>}
               </div>

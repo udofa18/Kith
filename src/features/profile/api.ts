@@ -32,6 +32,8 @@ export interface PersonRow {
   photo: string;
   bio: string;
   verified: boolean;
+  isPremium: boolean;
+  premiumStyle: string | null;
 }
 
 export const displayName = (u: Record<string, any>) => u.displayName || u.username || 'Member';
@@ -95,7 +97,16 @@ export async function fetchFollowList(userId: string, kind: 'followers' | 'follo
     const u = await getDoc(doc(db, 'users', id)).catch(() => null);
     if (!u?.exists()) return null;
     const d = u.data();
-    return { id, name: displayName(d), username: d.username || '', photo: photoOf(d), bio: d.bio || '', verified: !!d.verified };
+    return {
+      id,
+      name: displayName(d),
+      username: d.username || '',
+      photo: photoOf(d),
+      bio: d.bio || '',
+      verified: !!d.verified,
+      isPremium: d.isPremium === true,
+      premiumStyle: typeof d.premiumStyle === 'string' ? d.premiumStyle : null,
+    };
   }));
   return people.filter((p): p is PersonRow => p !== null);
 }

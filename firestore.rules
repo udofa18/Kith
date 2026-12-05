@@ -162,7 +162,10 @@ service cloud.firestore {
         'onboardingStep', 'theme', 'notif_emailPerformance', 'notif_emailSecurity',
         'notif_pushDMs', 'notif_pushSales', 'notif_pushTrends', 'badges', 'layout', 'focusMode', 'updatedAt',
         'status', 'verified', 'referredBy', 'accountType', 'streak', 'statusUntil', 'bannerImage', 'lastActiveAt',
-        'settings', 'privacyPublicProfile', 'privacySearchable', 'shareAnonymousUsage'
+        'settings', 'privacyPublicProfile', 'privacySearchable', 'shareAnonymousUsage',
+        'isPremium', 'premiumUntil', 'premiumUntilMs', 'premiumStyle', 'premiumPlan',
+        'premiumInterval', 'premiumStatus', 'premiumStartedAt', 'premiumRenewalCancelledAt',
+        'premiumLastOrderId'
       ];
       let allFields = requiredFields.concat(optionalFields);
 
@@ -181,8 +184,53 @@ service cloud.firestore {
              (!('updatedAt' in data) || data.updatedAt is string || data.updatedAt is timestamp) &&
              (!('status' in data) || data.status is string) &&
              (!('verified' in data) || data.verified is bool) &&
+             (!('isPremium' in data) || data.isPremium is bool) &&
+             (!('premiumUntil' in data) || data.premiumUntil == null || data.premiumUntil is string) &&
+             (!('premiumUntilMs' in data) || data.premiumUntilMs == null || data.premiumUntilMs is number) &&
+             (!('premiumStyle' in data) || data.premiumStyle in ['aurora', 'gold', 'ink']) &&
+             (!('premiumPlan' in data) || data.premiumPlan == null || data.premiumPlan is string) &&
+             (!('premiumInterval' in data) || data.premiumInterval == null || data.premiumInterval in ['month', 'year']) &&
+             (!('premiumStatus' in data) || data.premiumStatus == null || data.premiumStatus is string) &&
+             (!('premiumStartedAt' in data) || data.premiumStartedAt == null || data.premiumStartedAt is string) &&
+             (!('premiumRenewalCancelledAt' in data) || data.premiumRenewalCancelledAt == null || data.premiumRenewalCancelledAt is string) &&
+             (!('premiumLastOrderId' in data) || data.premiumLastOrderId == null || data.premiumLastOrderId is string) &&
              // Nested settings are validated by shape, not by enumerating every UI preference.
              (!('settings' in data) || data.settings is map);
+    }
+
+    /**
+     * Entitlement fields are server-owned. Owners may change `premiumStyle`, but only an admin
+     * (or the Admin SDK, which bypasses rules) may grant/revoke Premium or extend its period.
+     */
+    function premiumEntitlementUnchanged() {
+      return isAdmin() ||
+        (!('isPremium' in resource.data)
+          ? (!('isPremium' in request.resource.data) || request.resource.data.isPremium == false)
+          : request.resource.data.get('isPremium', false) == resource.data.isPremium) &&
+        (!('premiumUntil' in resource.data)
+          ? (!('premiumUntil' in request.resource.data) || request.resource.data.premiumUntil == null)
+          : request.resource.data.get('premiumUntil', null) == resource.data.premiumUntil) &&
+        (!('premiumUntilMs' in resource.data)
+          ? (!('premiumUntilMs' in request.resource.data) || request.resource.data.premiumUntilMs == null)
+          : request.resource.data.get('premiumUntilMs', null) == resource.data.premiumUntilMs) &&
+        (!('premiumPlan' in resource.data)
+          ? (!('premiumPlan' in request.resource.data) || request.resource.data.premiumPlan == null)
+          : request.resource.data.get('premiumPlan', null) == resource.data.premiumPlan) &&
+        (!('premiumInterval' in resource.data)
+          ? (!('premiumInterval' in request.resource.data) || request.resource.data.premiumInterval == null)
+          : request.resource.data.get('premiumInterval', null) == resource.data.premiumInterval) &&
+        (!('premiumStatus' in resource.data)
+          ? (!('premiumStatus' in request.resource.data) || request.resource.data.premiumStatus == null)
+          : request.resource.data.get('premiumStatus', null) == resource.data.premiumStatus) &&
+        (!('premiumStartedAt' in resource.data)
+          ? (!('premiumStartedAt' in request.resource.data) || request.resource.data.premiumStartedAt == null)
+          : request.resource.data.get('premiumStartedAt', null) == resource.data.premiumStartedAt) &&
+        (!('premiumRenewalCancelledAt' in resource.data)
+          ? (!('premiumRenewalCancelledAt' in request.resource.data) || request.resource.data.premiumRenewalCancelledAt == null)
+          : request.resource.data.get('premiumRenewalCancelledAt', null) == resource.data.premiumRenewalCancelledAt) &&
+        (!('premiumLastOrderId' in resource.data)
+          ? (!('premiumLastOrderId' in request.resource.data) || request.resource.data.premiumLastOrderId == null)
+          : request.resource.data.get('premiumLastOrderId', null) == resource.data.premiumLastOrderId);
     }
 
     function isValidProduct(data) {
@@ -898,7 +946,16 @@ service cloud.firestore {
       allow create: if isOwner(userId) && 
                     request.resource.data.keys().hasAll(['uid', 'username', 'email', 'onboardingCompleted', 'totalSales', 'totalImpressions', 'createdAt', 'xp', 'dailyGiftingRemaining', 'lastGiftingReset']) &&
                     isValidUser(request.resource.data) && 
-                    (!('role' in request.resource.data) || request.resource.data.role == 'user' || isAdmin());
+                    (!('role' in request.resource.data) || request.resource.data.role == 'user' || isAdmin()) &&
+                    (!('isPremium' in request.resource.data) || request.resource.data.isPremium == false) &&
+                    (!('premiumUntil' in request.resource.data) || request.resource.data.premiumUntil == null) &&
+                    (!('premiumUntilMs' in request.resource.data) || request.resource.data.premiumUntilMs == null) &&
+                    (!('premiumPlan' in request.resource.data) || request.resource.data.premiumPlan == null) &&
+                    (!('premiumInterval' in request.resource.data) || request.resource.data.premiumInterval == null) &&
+                    (!('premiumStatus' in request.resource.data) || request.resource.data.premiumStatus == null) &&
+                    (!('premiumStartedAt' in request.resource.data) || request.resource.data.premiumStartedAt == null) &&
+                    (!('premiumRenewalCancelledAt' in request.resource.data) || request.resource.data.premiumRenewalCancelledAt == null) &&
+                    (!('premiumLastOrderId' in request.resource.data) || request.resource.data.premiumLastOrderId == null);
       allow update: if (isAuthenticated() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['xp'])) ||
                     // Presence heartbeat for "Active now" in messages.
                     (isOwner(userId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastActiveAt']) &&
@@ -910,6 +967,7 @@ service cloud.firestore {
                     (isOwner(userId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['theme', 'updatedAt'])) ||
                     (((isOwner(userId) || isAdmin()) && 
                     isValidUser(request.resource.data) &&
+                    premiumEntitlementUnchanged() &&
                     (!('email' in resource.data) || request.resource.data.email == resource.data.email || isAdmin()) &&
                     (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid || isAdmin()) &&
                     (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt || isAdmin()) &&

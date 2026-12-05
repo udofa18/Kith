@@ -840,6 +840,168 @@ html[data-color-blind-safe='true'] .text-destructive::before {
   font-size: 0.7em;
 }
 
+/* --------------------------------------------------------------------------
+   Kith Premium
+   Three fixed name treatments, a small mark beside the verified shield, a
+   profile pill/ring and a tinted cover overlay. Gradients stay visible when
+   reduce-motion turns the animation off.
+   -------------------------------------------------------------------------- */
+@keyframes premium-name-shift {
+  from { background-position: 0% 50%; }
+  to { background-position: 200% 50%; }
+}
+
+@keyframes premium-avatar-spin {
+  to { transform: rotate(360deg); }
+}
+
+.premium-name {
+  background-size: 200% 100%;
+  background-position: 0% 50%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: premium-name-shift 9s linear infinite;
+}
+
+.premium-name--aurora {
+  background-image: linear-gradient(100deg, #5b4bff 0%, #c15bff 36%, #2fa8dd 68%, #5b4bff 100%);
+}
+
+.premium-name--gold {
+  background-image: linear-gradient(100deg, #9a6b06 0%, #e8b923 32%, #fff1b0 50%, #c58c12 72%, #9a6b06 100%);
+  animation-duration: 11s;
+}
+
+.premium-name--ink {
+  background-image: linear-gradient(100deg, #1f2937 0%, #6b7280 34%, #0b1220 58%, #334155 82%, #1f2937 100%);
+  animation-duration: 13s;
+}
+
+html.dark .premium-name--aurora {
+  background-image: linear-gradient(100deg, #9d8cff 0%, #e7a7ff 36%, #7fd7f5 68%, #9d8cff 100%);
+}
+
+html.dark .premium-name--gold {
+  background-image: linear-gradient(100deg, #f1c75b 0%, #ffe9a6 38%, #fff8d8 52%, #e0ad34 76%, #f1c75b 100%);
+}
+
+html.dark .premium-name--ink {
+  background-image: linear-gradient(100deg, #e5e7eb 0%, #f8fafc 38%, #cbd5e1 62%, #e5e7eb 100%);
+}
+
+.premium-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 999px;
+  line-height: 1;
+  color: #fff;
+  background: linear-gradient(135deg, #5b4bff, #c15bff 55%, #2fa8dd);
+  box-shadow: 0 0 0 1px rgba(91, 75, 255, 0.28), 0 2px 6px rgba(91, 75, 255, 0.28);
+  vertical-align: middle;
+}
+
+.premium-mark--gold {
+  color: #3f2d05;
+  background: linear-gradient(135deg, #a06f06, #e8b923 52%, #ffe9a6);
+  box-shadow: 0 0 0 1px rgba(180, 130, 10, 0.32), 0 2px 6px rgba(180, 130, 10, 0.24);
+}
+
+.premium-mark--ink {
+  color: #fff;
+  background: linear-gradient(135deg, #111827, #4b5563);
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.25), 0 2px 6px rgba(15, 23, 42, 0.25);
+}
+
+html.dark .premium-mark--gold {
+  color: #2c1f00;
+}
+
+.premium-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  border-radius: 999px;
+  padding: 0.1rem 0.5rem;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #4c3bd8;
+  background: color-mix(in oklab, #6d5efc 12%, transparent);
+  border: 1px solid color-mix(in oklab, #6d5efc 30%, transparent);
+}
+
+.premium-pill--gold {
+  color: #7a5100;
+  background: color-mix(in oklab, #e8b923 15%, transparent);
+  border-color: color-mix(in oklab, #c58c12 35%, transparent);
+}
+
+.premium-pill--ink {
+  color: #334155;
+  background: color-mix(in oklab, #334155 10%, transparent);
+  border-color: color-mix(in oklab, #334155 24%, transparent);
+}
+
+html.dark .premium-pill {
+  color: #cfc7ff;
+  background: color-mix(in oklab, #9d8cff 15%, transparent);
+  border-color: color-mix(in oklab, #9d8cff 32%, transparent);
+}
+
+html.dark .premium-pill--gold {
+  color: #ffe9a6;
+  background: color-mix(in oklab, #e8b923 14%, transparent);
+  border-color: color-mix(in oklab, #e8b923 32%, transparent);
+}
+
+html.dark .premium-pill--ink {
+  color: #e2e8f0;
+  background: color-mix(in oklab, #e2e8f0 12%, transparent);
+  border-color: color-mix(in oklab, #e2e8f0 24%, transparent);
+}
+
+/* Only used when the avatar has no active status ring. */
+.premium-avatar-ring {
+  background: transparent;
+}
+
+.premium-avatar-ring::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: conic-gradient(from 0deg, #5b4bff, #c15bff, #2fa8dd, #f5c542, #5b4bff);
+  animation: premium-avatar-spin 9s linear infinite;
+}
+
+.premium-avatar-ring > span {
+  position: relative;
+  z-index: 1;
+}
+
+.premium-cover-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  mix-blend-mode: soft-light;
+}
+
+.premium-cover-overlay--aurora {
+  background: linear-gradient(120deg, rgba(91, 75, 255, 0.75), rgba(47, 168, 221, 0.35) 45%, rgba(193, 91, 255, 0.55));
+}
+
+.premium-cover-overlay--gold {
+  background: linear-gradient(120deg, rgba(232, 185, 35, 0.7), rgba(255, 233, 166, 0.32) 45%, rgba(160, 111, 6, 0.6));
+}
+
+.premium-cover-overlay--ink {
+  background: linear-gradient(120deg, rgba(15, 23, 42, 0.7), rgba(107, 114, 128, 0.3) 50%, rgba(15, 23, 42, 0.55));
+}
+
 html[data-reduce-motion='true'] *,
 html[data-reduce-motion='true'] *::before,
 html[data-reduce-motion='true'] *::after {

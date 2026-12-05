@@ -467,9 +467,26 @@ export async function getReceipt(orderId: string, authorization?: string): Promi
       }
     }
 
+    // The first premium order is written before Paystack reports the plan period end, so read it
+    // from the subscription row. Only when it plausibly belongs to this payment (within ~a year).
+    if (order.kind === 'platform_subscription' && !isoOrNull(order.metadata?.periodEnd)) {
+      const { data: sub } = await db
+        .from('platform_subscriptions')
+        .select('current_period_end')
+        .eq('buyer_id', order.buyer_id)
+        .maybeSingle();
+      const end = isoOrNull(sub?.current_period_end);
+      const start = period.periodStart ? Date.parse(period.periodStart) : NaN;
+      if (end && Number.isFinite(start) && Date.parse(end) > start) {
+        period.periodEnd = end;
+      }
+    }
+
     let title = 'Purchase';
     if (order.kind === 'community_membership' && order.target_id) {
       title = `${await communityName(order.target_id)} membership`;
+    } else if (order.kind === 'platform_subscription') {
+      title = 'Kith Premium';
     } else if (order.kind === 'product' && order.target_id) {
       const { data: product } = await db
         .from('products')

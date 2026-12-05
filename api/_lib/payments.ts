@@ -60,6 +60,7 @@ const KINDS = [
   'product_boost',
   'community_membership',
   'love_contribution',
+  'platform_subscription',
 ] as const;
 type OrderKind = (typeof KINDS)[number];
 
@@ -95,6 +96,45 @@ export const PRODUCT_PROMO_TIERS = {
   promo_30d: { label: 'Promoted · 30 days', days: 30, cents: 1500 },
 } as const;
 export type ProductPromoTierId = keyof typeof PRODUCT_PROMO_TIERS;
+
+/**
+ * Kith Premium plans. Prices live only on the server; the browser sends a plan id (or a loose
+ * tier such as "yearly"). Each plan maps to a reusable Paystack plan code.
+ *
+ * ₦2,500 / $4 monthly · ₦25,000 / $36 yearly. Keep the yearly figure exact even when marketing
+ * copy describes it as "ten months".
+ */
+export const PREMIUM_PLANS = {
+  monthly_ngn: {
+    label: 'Kith Premium · Monthly',
+    currency: 'NGN',
+    amountMinor: 250_000,
+    interval: 'month',
+    planInterval: 'monthly',
+  },
+  yearly_ngn: {
+    label: 'Kith Premium · Yearly',
+    currency: 'NGN',
+    amountMinor: 2_500_000,
+    interval: 'year',
+    planInterval: 'annually',
+  },
+  monthly_usd: {
+    label: 'Kith Premium · Monthly',
+    currency: 'USD',
+    amountMinor: 400,
+    interval: 'month',
+    planInterval: 'monthly',
+  },
+  yearly_usd: {
+    label: 'Kith Premium · Yearly',
+    currency: 'USD',
+    amountMinor: 3_600,
+    interval: 'year',
+    planInterval: 'annually',
+  },
+} as const;
+export type PremiumPlanId = keyof typeof PREMIUM_PLANS;
 
 export interface PaymentResult {
   status: number;
@@ -443,6 +483,69 @@ async function priceCommunityMembership(uid: string, communityId: string): Promi
 }
 
 /**
+ * Maps a browser tier id onto a server-owned Premium plan. Accepts the exact plan ids plus loose
+ * values such as "yearly", "annual", "monthly_usd" or "premium", always falling back to monthly
+ * naira. Currency and amount are never taken from the client.
+ */
+export function resolvePremiumPlanId(raw: unknown): PremiumPlanId {
+  if (typeof raw !== 'string' || !raw.trim()) return 'monthly_ngn';
+  const value = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  const currency = value.includes('usd') || value.includes('$') ? 'usd' : 'ngn';
+  const yearly = /year|annual|annum|12m|12_month/.test(value);
+  return `${yearly ? 'yearly' : 'monthly'}_${currency}` as PremiumPlanId;
+}
+
+/** The fixed plan list the billing UI renders. Prices still come from PREMIUM_PLANS only. */
+export function premiumPlanOptions() {
+  return (Object.keys(PREMIUM_PLANS) as PremiumPlanId[]).map(id => ({
+    id,
+    label: PREMIUM_PLANS[id].label,
+    currency: PREMIUM_PLANS[id].currency,
+    amountMinor: PREMIUM_PLANS[id].amountMinor,
+    interval: PREMIUM_PLANS[id].interval,
+  }));
+}
+
+/**
+ * Prices one Kith Premium subscription. The buyer chooses a plan (currency + interval) but the
+ * amount is always the server constant.
+ */
+async function pricePlatformPremium(uid: string, rawPlanId?: string): Promise<PricedTarget> {
+  const planId = resolvePremiumPlanId(rawPlanId);
+  const plan = PREMIUM_PLANS[planId];
+
+  const { data: existing, error } = await supabaseAdmin()
+    .from('platform_subscriptions')
+    .select('status, current_period_end')
+    .eq('buyer_id', uid)
+    .maybeSingle();
+  if (error) throw error;
+  if (existing) {
+    const end = existing.current_period_end ? Date.parse(existing.current_period_end) : NaN;
+    const stillPaid = Number.isFinite(end) && end > Date.now();
+    if (existing.status === 'active' && (!Number.isFinite(end) || stillPaid)) {
+      throw new CheckoutError(409, 'You already have Kith Premium');
+    }
+    // Switching plans early would double-bill. Let the current paid period finish first.
+    if (stillPaid && ['active', 'attention', 'non-renewing'].includes(String(existing.status))) {
+      throw new CheckoutError(409, 'Your Kith Premium plan is still active until the end of this period');
+    }
+  }
+
+  return {
+    kind: 'platform_subscription',
+    targetId: 'kith-premium',
+    sellerId: null,
+    currency: plan.currency,
+    amountMinor: plan.amountMinor,
+    title: plan.label,
+    metadata: { planId, interval: plan.interval, subscription: true },
+    productLines: [],
+    returnPath: '/billing',
+  };
+}
+
+/**
  * Prices one Send Love contribution.
  *
  * The giver chooses the amount, which is the only checkout kind allowed to do so. The server still
@@ -579,6 +682,7 @@ async function priceTarget(
   if (kind === 'event_ticket') return priceEventTicket(uid, targetId);
   if (kind === 'product_boost') return priceProductBoost(uid, targetId, tierId ?? '');
   if (kind === 'community_membership') return priceCommunityMembership(uid, targetId);
+  if (kind === 'platform_subscription') return pricePlatformPremium(uid, tierId);
   return priceEventBoost(uid, targetId, tierId ?? '');
 }
 
@@ -713,6 +817,128 @@ async function upsertPendingCommunitySubscription(input: {
       { onConflict: 'community_id,member_id' },
     );
   if (error) throw error;
+}
+
+/**
+ * Returns a Paystack plan for one Kith Premium plan, creating and caching it on first use. The
+ * `plan_id` is the logical key; a price change creates a new row rather than editing a live plan.
+ */
+async function ensurePlatformPlan(planId: PremiumPlanId): Promise<string> {
+  const plan = PREMIUM_PLANS[planId];
+  const db = supabaseAdmin();
+  const lookup = () =>
+    db
+      .from('platform_subscription_plans')
+      .select('provider_plan_code')
+      .eq('plan_id', planId)
+      .eq('provider', 'paystack')
+      .maybeSingle();
+
+  const { data: existing, error: lookupError } = await lookup();
+  if (lookupError) throw lookupError;
+  if (existing?.provider_plan_code) return String(existing.provider_plan_code);
+
+  const created = await paystack.createPlan({
+    name: `Kith Premium · ${plan.interval === 'year' ? 'Yearly' : 'Monthly'} (${plan.currency})`,
+    description: 'Kith Premium membership',
+    amountMinor: plan.amountMinor,
+    currency: plan.currency,
+    interval: plan.planInterval,
+  });
+  if (!created?.plan_code) throw new PaystackError('Paystack did not return a plan code', 502);
+  if (
+    created.amount !== plan.amountMinor ||
+    (created.currency && created.currency.toUpperCase() !== plan.currency)
+  ) {
+    throw new PaystackError('Paystack returned a plan with a different amount or currency', 502);
+  }
+
+  const { error: insertError } = await db.from('platform_subscription_plans').insert({
+    plan_id: planId,
+    provider: 'paystack',
+    provider_plan_code: created.plan_code,
+    currency: plan.currency,
+    amount_cents: plan.amountMinor,
+    interval: plan.interval,
+  });
+  if (insertError) {
+    if (insertError.code === '23505') {
+      const { data: raced, error: racedError } = await lookup();
+      if (racedError) throw racedError;
+      if (raced?.provider_plan_code) return String(raced.provider_plan_code);
+    }
+    throw insertError;
+  }
+  return created.plan_code;
+}
+
+/** Stops a buyer's previous Premium subscription before a replacement starts. */
+async function disableStalePlatformSubscription(
+  buyerId: string,
+  keepSubscriptionId?: string | null,
+): Promise<void> {
+  const db = supabaseAdmin();
+  const { data, error } = await db
+    .from('platform_subscriptions')
+    .select('provider_subscription_id, provider_email_token, status')
+    .eq('buyer_id', buyerId)
+    .maybeSingle();
+  if (error) throw error;
+  const code = data?.provider_subscription_id ? String(data.provider_subscription_id) : null;
+  if (!code || code === keepSubscriptionId) return;
+  if (data?.status === 'cancelled' || data?.status === 'completed') return;
+
+  try {
+    await paystack.disableSubscription({ code, token: String(data?.provider_email_token ?? '') });
+  } catch (e) {
+    // The old subscription has its own webhooks. Never block a payment that already succeeded.
+    console.error('Could not disable stale Premium subscription', code, e);
+  }
+}
+
+/** Saves the plan/buyer pairing before checkout so subscription.create can be matched safely. */
+async function upsertPendingPlatformSubscription(input: {
+  buyerId: string;
+  planId: PremiumPlanId;
+  planCode: string;
+  currency: 'NGN' | 'USD';
+  amountMinor: number;
+  interval: 'month' | 'year';
+  orderId: string;
+}): Promise<void> {
+  await disableStalePlatformSubscription(input.buyerId);
+  const { error } = await supabaseAdmin()
+    .from('platform_subscriptions')
+    .upsert(
+      {
+        buyer_id: input.buyerId,
+        plan_id: input.planId,
+        provider: 'paystack',
+        provider_plan_code: input.planCode,
+        provider_subscription_id: null,
+        provider_customer_code: null,
+        provider_email_token: null,
+        currency: input.currency,
+        amount_cents: input.amountMinor,
+        interval: input.interval,
+        status: 'pending',
+        current_period_end: null,
+        last_order_id: input.orderId,
+        last_invoice_code: null,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'buyer_id' },
+    );
+  if (error) throw error;
+}
+
+/** Merges premium entitlement fields onto the user doc. Server writes bypass the client rules. */
+async function mergePremiumUser(uid: string, fields: Record<string, unknown>): Promise<void> {
+  if (!uid) return;
+  const ref = firestoreAdmin().doc(`users/${uid}`);
+  const snapshot = await ref.get();
+  if (!snapshot.exists) return;
+  await ref.set(fields, { merge: true });
 }
 
 export async function listBanks(): Promise<PaymentResult> {  try {
@@ -1134,9 +1360,10 @@ export async function createCheckout(body: any, authorization?: string): Promise
       ? (target.sellerAmountMinor ?? target.amountMinor - fee)
       : 0;
 
-    // Monthly memberships are sold through a Paystack plan. Create/reuse it before the order so a
-    // failure here never leaves a chargeable order without a matching plan.
+    // Recurring plans are created/reused before the order so a failure here never leaves a
+    // chargeable order without a matching plan.
     let paystackPlanCode: string | undefined;
+    let premiumPlanId: PremiumPlanId | null = null;
     if (kind === 'community_membership' && target.metadata.interval === 'month') {
       if (provider !== 'paystack') {
         throw new CheckoutError(400, 'Recurring community memberships are only available with Paystack');
@@ -1148,6 +1375,13 @@ export async function createCheckout(body: any, authorization?: string): Promise
         target.title,
       );
       target.metadata = { ...target.metadata, paystackPlanCode };
+    } else if (kind === 'platform_subscription') {
+      if (provider !== 'paystack') {
+        throw new CheckoutError(400, 'Kith Premium is only available with Paystack');
+      }
+      premiumPlanId = resolvePremiumPlanId(target.metadata.planId);
+      paystackPlanCode = await ensurePlatformPlan(premiumPlanId);
+      target.metadata = { ...target.metadata, planId: premiumPlanId, paystackPlanCode };
     }
 
     await insertOrder({
@@ -1181,6 +1415,16 @@ export async function createCheckout(body: any, authorization?: string): Promise
         planCode: paystackPlanCode,
         currency: target.currency,
         amountMinor: target.amountMinor,
+        orderId,
+      });
+    } else if (paystackPlanCode && premiumPlanId) {
+      await upsertPendingPlatformSubscription({
+        buyerId,
+        planId: premiumPlanId,
+        planCode: paystackPlanCode,
+        currency: target.currency,
+        amountMinor: target.amountMinor,
+        interval: PREMIUM_PLANS[premiumPlanId].interval,
         orderId,
       });
     }
@@ -1328,6 +1572,424 @@ export async function cancelCommunityMembership(
       status: 200,
       body: { cancelled: true, mode, accessUntil: null, graceUntil: accessUntil },
     };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
+/**
+ * Stops a Kith Premium renewal. `period_end` (default) keeps the paid period; `now` gives it up.
+ * Safe to call when there is no subscription.
+ */
+export async function cancelPlatformSubscription(
+  body: any,
+  authorization?: string,
+): Promise<PaymentResult> {
+  const uid = await uidFromAuthHeader(authorization);
+  if (!uid) return fail(401, 'Sign in required');
+  const mode: 'period_end' | 'now' = body?.mode === 'now' ? 'now' : 'period_end';
+
+  try {
+    const db = supabaseAdmin();
+    const { data: subscription, error } = await db
+      .from('platform_subscriptions')
+      .select('id, provider_subscription_id, provider_email_token, status, current_period_end')
+      .eq('buyer_id', uid)
+      .maybeSingle();
+    if (error) throw error;
+    if (!subscription) return { status: 200, body: { cancelled: false, mode } };
+
+    const code = subscription.provider_subscription_id
+      ? String(subscription.provider_subscription_id)
+      : null;
+    const active = subscription.status !== 'cancelled' && subscription.status !== 'completed';
+    if (code && active) {
+      const token = String(subscription.provider_email_token ?? '');
+      if (!token) {
+        return fail(502, "We couldn't stop the recurring payment yet. Please try again in a moment.");
+      }
+      await paystack.disableSubscription({ code, token });
+    }
+
+    const periodEnd = subscription.current_period_end
+      ? new Date(subscription.current_period_end)
+      : null;
+    const stillPaid =
+      !!periodEnd && !Number.isNaN(periodEnd.getTime()) && periodEnd.getTime() > Date.now();
+    const accessUntil = periodEnd ? addDaysIso(periodEnd, membershipGraceDays()) : null;
+
+    if (active) {
+      const { error: updateError } = await db
+        .from('platform_subscriptions')
+        .update({
+          status: stillPaid && mode === 'period_end' ? 'non-renewing' : 'cancelled',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', subscription.id);
+      if (updateError) throw updateError;
+    }
+
+    const now = new Date().toISOString();
+    if (mode === 'period_end' && stillPaid) {
+      const endIso = periodEnd!.toISOString();
+      await mergePremiumUser(uid, {
+        isPremium: true,
+        premiumUntil: endIso,
+        premiumUntilMs: periodEnd!.getTime(),
+        premiumStatus: 'non-renewing',
+        premiumRenewalCancelledAt: now,
+      });
+      return {
+        status: 200,
+        body: {
+          cancelled: true,
+          mode,
+          accessUntil: endIso,
+          graceUntil: accessUntil,
+        },
+      };
+    }
+
+    // Leaving now removes paid access immediately.
+    await mergePremiumUser(uid, {
+      isPremium: false,
+      premiumStatus: 'cancelled',
+      premiumUntil: periodEnd ? periodEnd.toISOString() : null,
+      premiumUntilMs: periodEnd ? periodEnd.getTime() : null,
+      premiumRenewalCancelledAt: now,
+    });
+    return {
+      status: 200,
+      body: { cancelled: true, mode, accessUntil: null, graceUntil: accessUntil },
+    };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
+function premiumMembershipState(
+  status: string,
+  periodEnd: string | null,
+  accessUntil: string | null,
+  now: number,
+): 'active' | 'non-renewing' | 'grace' | 'expired' | 'pending' {
+  if (status === 'pending' && !periodEnd) return 'pending';
+  if (status === 'cancelled' || status === 'completed') return 'expired';
+  const end = periodEnd ? Date.parse(periodEnd) : NaN;
+  const access = accessUntil ? Date.parse(accessUntil) : NaN;
+  if (Number.isFinite(end) && end > now) return status === 'non-renewing' ? 'non-renewing' : 'active';
+  if (Number.isFinite(access) && access > now) return 'grace';
+  return 'expired';
+}
+
+/**
+ * The signed-in buyer's Kith Premium plan, fixed plan options and premium payment history. The
+ * subscription tables are server-only, so this endpoint proves the caller owns the row first.
+ */
+export async function getMyPremium(authorization?: string): Promise<PaymentResult> {
+  const uid = await uidFromAuthHeader(authorization);
+  if (!uid) return fail(401, 'Sign in required');
+
+  try {
+    const db = supabaseAdmin();
+
+    // A hosted checkout can finish while the webhook is delayed or cannot reach this deployment
+    // (common on localhost). Verify any pending Premium order before reading the subscription, so
+    // returning to Billing or opening the Premium dialog repairs the purchase without a webhook.
+    const pendingRes = await db
+      .from('orders')
+      .select('id, provider, metadata')
+      .eq('buyer_id', uid)
+      .eq('kind', 'platform_subscription')
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false })
+      .limit(5);
+    if (!pendingRes.error) {
+      await Promise.all(
+        (pendingRes.data ?? []).map(order =>
+          reconcileOrder(String(order.id), String(order.provider), order.metadata).catch(e =>
+            console.error('Could not reconcile pending Kith Premium order', order.id, e),
+          ),
+        ),
+      );
+    }
+
+    const [subRes, receiptsRes, userSnap] = await Promise.all([
+      db
+        .from('platform_subscriptions')
+        .select(
+          'id, plan_id, provider, provider_plan_code, provider_subscription_id, currency, amount_cents, interval, status, current_period_end, last_order_id, created_at, updated_at',
+        )
+        .eq('buyer_id', uid)
+        .maybeSingle(),
+      db
+        .from('orders')
+        .select(
+          'id, status, currency, total_cents, kind, target_id, provider, provider_transaction_id, metadata, paid_at, created_at',
+        )
+        .eq('buyer_id', uid)
+        .eq('kind', 'platform_subscription')
+        .eq('status', 'paid')
+        .order('paid_at', { ascending: false })
+        .limit(100),
+      firestoreAdmin()
+        .doc(`users/${uid}`)
+        .get()
+        .catch(() => null),
+    ]);
+    if (subRes.error) throw subRes.error;
+    if (receiptsRes.error) throw receiptsRes.error;
+
+    const now = Date.now();
+    const graceDays = membershipGraceDays();
+    const receipts = (receiptsRes.data ?? []) as Array<Record<string, any>>;
+    let sub = subRes.data as Record<string, any> | null;
+
+    // A stale deployment can record `subscription.create` without linking it (for example after a
+    // deploy changes the subscription handling). The event payload is kept, so replay the match
+    // here instead of leaving the buyer on a Pending plan with no renewal code.
+    if (sub && !sub.provider_subscription_id) {
+      const planCode = typeof sub.provider_plan_code === 'string' ? sub.provider_plan_code : null;
+      const email = await buyerEmailFor(uid).catch(() => null);
+      const { data: events, error: eventsError } = planCode
+        ? await db
+            .from('payment_events')
+            .select('payload')
+            .eq('provider', 'paystack')
+            .eq('type', 'subscription.create')
+            .order('received_at', { ascending: false })
+            .limit(25)
+        : { data: null, error: null };
+      if (!eventsError) {
+        const data = (events ?? [])
+          .map(event => event.payload?.data)
+          .find(
+            event =>
+              paystackPlanCode(event) === planCode &&
+              (!email || paystackCustomerEmail(event) === email),
+          );
+        const subscriptionCode = paystackSubscriptionCode(data);
+        if (data && subscriptionCode) {
+          await handlePaystackPlatformSubscriptionCreated(data, planCode!, subscriptionCode);
+          const { data: refreshed, error: refreshError } = await db
+            .from('platform_subscriptions')
+            .select(
+              'id, plan_id, provider, provider_plan_code, provider_subscription_id, currency, amount_cents, interval, status, current_period_end, last_order_id, created_at, updated_at',
+            )
+            .eq('buyer_id', uid)
+            .maybeSingle();
+          if (refreshError) throw refreshError;
+          if (refreshed) sub = refreshed;
+        }
+      }
+    }
+    const subscriptionPeriodEnd = sub ? isoOrNull(sub.current_period_end) : null;
+
+    let premium: Record<string, unknown> | null = null;
+    if (sub) {
+      const periodEnd = subscriptionPeriodEnd;
+      const accessUntil = periodEnd ? addDaysIso(periodEnd, graceDays) : null;
+      const state = premiumMembershipState(String(sub.status), periodEnd, accessUntil, now);
+      premium = {
+        planId: sub.plan_id,
+        status: sub.status,
+        state,
+        interval: sub.interval,
+        currency: sub.currency,
+        amountCents: sub.amount_cents,
+        currentPeriodEnd: periodEnd,
+        accessUntil,
+        canCancelRenewal: state === 'active' && !!sub.provider_subscription_id,
+        providerSubscriptionId: sub.provider_subscription_id ?? null,
+        lastPaidAt: isoOrNull(receipts[0]?.paid_at) ?? null,
+        lastOrderId: sub.last_order_id ?? null,
+      };
+    }
+
+    const history = receipts.map((order, index) => {
+      const metadata = order.metadata && typeof order.metadata === 'object' ? order.metadata : {};
+      const paidAt = isoOrNull(order.paid_at) ?? isoOrNull(order.created_at);
+      // The initial payment is written before Paystack reports the plan period end, so the newest
+      // receipt falls back to the live subscription period when that period starts after payment.
+      const metadataEnd = isoOrNull(metadata.periodEnd);
+      const fallbackEnd = index === 0 ? subscriptionPeriodEnd : null;
+      const periodEnd =
+        metadataEnd ??
+        (fallbackEnd && paidAt && Date.parse(fallbackEnd) > Date.parse(paidAt) ? fallbackEnd : null);
+      return {
+        orderId: order.id,
+        planId: typeof metadata.planId === 'string' ? metadata.planId : null,
+        amountCents: Number(order.total_cents ?? 0),
+        currency: order.currency ?? 'NGN',
+        paidAt,
+        periodStart: paidAt,
+        periodEnd,
+        provider: order.provider ?? 'paystack',
+        providerTransactionId: order.provider_transaction_id ?? null,
+        status: order.status ?? 'paid',
+      };
+    });
+
+    let user = userSnap?.exists ? userSnap.data() ?? {} : {};
+    // Repairs an order that was marked paid by an older deployment but never reached the grant
+    // code. Granting is idempotent through `premiumLastOrderId`, so this is safe on every read.
+    if (
+      user.isPremium !== true &&
+      receipts[0] &&
+      (!sub || (sub.status !== 'cancelled' && sub.status !== 'completed'))
+    ) {
+      await grantOrder(String(receipts[0].id)).catch(e =>
+        console.error('Could not grant paid Kith Premium order', receipts[0].id, e),
+      );
+      const refreshedUser = await firestoreAdmin()
+        .doc(`users/${uid}`)
+        .get()
+        .catch(() => null);
+      if (refreshedUser?.exists) user = refreshedUser.data() ?? {};
+    }
+
+    return {
+      status: 200,
+      body: {
+        plans: premiumPlanOptions(),
+        premium,
+        receipts: history,
+        entitlement: {
+          isPremium: user.isPremium === true,
+          premiumUntil: typeof user.premiumUntil === 'string' ? user.premiumUntil : null,
+          premiumStyle: typeof user.premiumStyle === 'string' ? user.premiumStyle : 'aurora',
+        },
+      },
+    };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
+/**
+ * Nightly reconciliation for Kith Premium:
+ *  - repairs a missed renewal when Paystack says the plan is still active;
+ *  - keeps entitlement through grace after a lapsed period;
+ *  - clears `isPremium` once grace ends.
+ */
+export async function reconcilePlatformSubscriptions(): Promise<PaymentResult> {
+  try {
+    const db = supabaseAdmin();
+    const { data, error } = await db
+      .from('platform_subscriptions')
+      .select(
+        'id, buyer_id, plan_id, provider_subscription_id, currency, amount_cents, interval, status, current_period_end, last_order_id',
+      )
+      .in('status', ['active', 'attention', 'non-renewing', 'cancelled'])
+      .order('current_period_end', { ascending: true })
+      .limit(1000);
+    if (error) throw error;
+
+    const subs = (data ?? []) as PlatformSubscriptionRow[];
+    const now = Date.now();
+    const graceDays = membershipGraceDays();
+    const result = {
+      scanned: subs.length,
+      active: 0,
+      inGrace: 0,
+      ended: 0,
+      repaired: 0,
+      errors: 0,
+    };
+
+    for (const sub of subs) {
+      try {
+        let periodEnd = isoOrNull(sub.current_period_end);
+        let status = sub.status;
+
+        // A missed webhook must not cut off a buyer Paystack says is still paid up.
+        if (
+          periodEnd &&
+          Date.parse(periodEnd) <= now &&
+          status !== 'non-renewing' &&
+          status !== 'cancelled' &&
+          sub.provider_subscription_id
+        ) {
+          const remote = await paystack
+            .fetchSubscription(String(sub.provider_subscription_id))
+            .catch(() => null);
+          const remoteEnd = isoOrNull(remote?.next_payment_date);
+          if (remote?.status === 'active' && remoteEnd && Date.parse(remoteEnd) > Date.parse(periodEnd)) {
+            periodEnd = remoteEnd;
+            status = 'active';
+            const { error: repairError } = await db
+              .from('platform_subscriptions')
+              .update({
+                status: 'active',
+                current_period_end: remoteEnd,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', sub.id);
+            if (repairError) throw repairError;
+            result.repaired += 1;
+          }
+        }
+
+        if (!periodEnd) continue;
+        const endMs = Date.parse(periodEnd);
+        if (!Number.isFinite(endMs)) continue;
+        const accessUntil = addDaysIso(periodEnd, graceDays);
+        const accessMs = Date.parse(accessUntil);
+
+        // A buyer who left immediately has already given up the paid period. Never re-grant from a
+        // stale `current_period_end`; let the row settle as completed below.
+        if (endMs > now && status !== 'cancelled') {
+          await mergePremiumUser(sub.buyer_id, {
+            isPremium: true,
+            premiumUntil: periodEnd,
+            premiumUntilMs: endMs,
+            premiumPlan: sub.plan_id,
+            premiumInterval: sub.interval,
+            premiumStatus: status === 'non-renewing' ? 'non-renewing' : 'active',
+          });
+          result.active += 1;
+          continue;
+        }
+
+        if (accessMs > now && status !== 'cancelled') {
+          if (status === 'active') {
+            status = 'attention';
+            const { error: graceError } = await db
+              .from('platform_subscriptions')
+              .update({ status: 'attention', updated_at: new Date().toISOString() })
+              .eq('id', sub.id);
+            if (graceError) throw graceError;
+          }
+          await mergePremiumUser(sub.buyer_id, {
+            isPremium: true,
+            premiumUntil: periodEnd,
+            premiumUntilMs: endMs,
+            premiumStatus: 'attention',
+          });
+          result.inGrace += 1;
+          continue;
+        }
+
+        // Grace is over: premium styling and included features stop.
+        await mergePremiumUser(sub.buyer_id, {
+          isPremium: false,
+          premiumUntil: periodEnd,
+          premiumUntilMs: endMs,
+          premiumStatus: 'ended',
+        });
+        const { error: endError } = await db
+          .from('platform_subscriptions')
+          .update({ status: 'completed', updated_at: new Date().toISOString() })
+          .eq('id', sub.id);
+        if (endError) throw endError;
+        result.ended += 1;
+      } catch (e) {
+        result.errors += 1;
+        console.error('Could not reconcile Premium subscription', sub.id, e);
+      }
+    }
+
+    return { status: 200, body: { ok: true, graceDays, ...result } };
   } catch (e) {
     return failure(e);
   }
@@ -1505,7 +2167,7 @@ export async function handlePaystackWebhook(
       await fulfilPaystackOrder(orderId);
     } else if (event.event === 'subscription.create') {
       await handlePaystackSubscriptionCreated(data);
-    } else if (event.event === 'invoice.update') {
+    } else if (event.event === 'invoice.update' || event.event === 'invoice.paid') {
       await handlePaystackSubscriptionInvoice(data);
     } else if (event.event === 'invoice.payment_failed') {
       await handlePaystackSubscriptionFailed(data);
@@ -1642,6 +2304,285 @@ async function revokeCommunityMembership(
   });
 }
 
+interface PlatformSubscriptionRow {
+  id: string;
+  buyer_id: string;
+  plan_id: string;
+  provider_subscription_id: string | null;
+  provider_email_token: string | null;
+  currency: string;
+  amount_cents: number;
+  interval: string;
+  status: string;
+  current_period_end: string | null;
+  last_order_id: string | null;
+  last_invoice_code: string | null;
+}
+
+async function platformSubscriptionByCode(code: string): Promise<PlatformSubscriptionRow | null> {
+  const { data, error } = await supabaseAdmin()
+    .from('platform_subscriptions')
+    .select(
+      'id, buyer_id, plan_id, provider_subscription_id, provider_email_token, currency, amount_cents, interval, status, current_period_end, last_order_id, last_invoice_code',
+    )
+    .eq('provider_subscription_id', code)
+    .maybeSingle();
+  if (error) throw error;
+  return (data as PlatformSubscriptionRow | null) ?? null;
+}
+
+/**
+ * Links a Paystack subscription to the pending Kith Premium row created before checkout.
+ * Returns false when the plan does not belong to Kith Premium, so the community path can run.
+ */
+async function handlePaystackPlatformSubscriptionCreated(
+  data: any,
+  planCode: string,
+  subscriptionCode: string,
+): Promise<boolean> {
+  const db = supabaseAdmin();
+  const { data: plans, error: planError } = await db
+    .from('platform_subscription_plans')
+    .select('plan_id')
+    .eq('provider_plan_code', planCode)
+    .limit(1);
+  if (planError) throw planError;
+  if (!plans?.length) return false;
+
+  const { data: pending, error: pendingError } = await db
+    .from('platform_subscriptions')
+    .select('id, buyer_id, status')
+    .eq('provider_plan_code', planCode)
+    .is('provider_subscription_id', null)
+    .order('created_at', { ascending: false })
+    .limit(25);
+  if (pendingError) throw pendingError;
+
+  let target = (pending ?? [])[0] as { id: string; buyer_id: string; status: string } | undefined;
+  const email = paystackCustomerEmail(data);
+
+  if (!target) {
+    // Repeated subscription.create after the link was stored.
+    const { data: linked, error: linkedError } = await db
+      .from('platform_subscriptions')
+      .select('id, buyer_id, status')
+      .eq('provider_subscription_id', subscriptionCode)
+      .maybeSingle();
+    if (linkedError) throw linkedError;
+    if (!linked) return true;
+    target = linked as { id: string; buyer_id: string; status: string };
+  } else if ((pending ?? []).length > 1 && email) {
+    // Several buyers can share one plan. Match the Paystack customer email to the buyer.
+    const buyerIds = (pending ?? []).map(row => row.buyer_id);
+    const { data: users, error: usersError } = await db.from('users').select('id, email').in('id', buyerIds);
+    if (usersError) throw usersError;
+    const matched = (pending ?? []).find(row =>
+      (users ?? []).some(
+        user => user.id === row.buyer_id && String(user.email ?? '').toLowerCase() === email,
+      ),
+    );
+    if (matched) target = matched as { id: string; buyer_id: string; status: string };
+  }
+
+  // The buyer left before Paystack finished creating the subscription. Stop it immediately.
+  if (target.status === 'cancelled' || target.status === 'completed') {
+    const token = typeof data?.email_token === 'string' ? data.email_token : '';
+    if (token) {
+      await paystack
+        .disableSubscription({ code: subscriptionCode, token })
+        .catch(e => console.error('Could not disable a cancelled Premium subscription', subscriptionCode, e));
+    }
+    const { error: cancelError } = await db
+      .from('platform_subscriptions')
+      .update({
+        provider_subscription_id: subscriptionCode,
+        provider_email_token: token || null,
+        status: 'cancelled',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', target.id);
+    if (cancelError) throw cancelError;
+    return true;
+  }
+
+  const periodEnd = isoOrNull(data?.next_payment_date);
+  const { error: updateError } = await db
+    .from('platform_subscriptions')
+    .update({
+      provider_subscription_id: subscriptionCode,
+      provider_customer_code:
+        typeof data?.customer?.customer_code === 'string' ? data.customer.customer_code : null,
+      provider_email_token: typeof data?.email_token === 'string' ? data.email_token : null,
+      status: 'active',
+      current_period_end: periodEnd,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', target.id);
+  if (updateError) throw updateError;
+
+  // Entitlement is granted by the paid invoice/charge, not by subscription.create.
+  return true;
+}
+
+/**
+ * Credits a Kith Premium renewal. The webhook body is never trusted for the amount: the
+ * transaction is re-verified with Paystack before an order is written or access is extended.
+ */
+async function handlePlatformSubscriptionInvoice(
+  data: any,
+  subscription: PlatformSubscriptionRow,
+): Promise<void> {
+  const reference = typeof data?.transaction?.reference === 'string' ? data.transaction.reference : null;
+  if (!reference) throw new Error('Successful Premium invoice has no transaction reference');
+  const invoiceCode = String(data?.invoice_code ?? data?.id ?? reference);
+
+  const db = supabaseAdmin();
+
+  // Initial payments are fulfilled via charge.success with the internal order id. Never credit twice.
+  if (UUID_RE.test(reference)) {
+    const { data: initialOrder, error: initialError } = await db
+      .from('orders')
+      .select('id, status')
+      .eq('id', reference)
+      .maybeSingle();
+    if (initialError) throw initialError;
+    if (initialOrder) {
+      const periodEnd = isoOrNull(data?.period_end) ?? isoOrNull(data?.subscription?.next_payment_date);
+      if (initialOrder.status === 'paid') await grantOrder(initialOrder.id);
+      await updatePlatformSubscriptionPeriod(
+        subscription.id,
+        subscription.buyer_id,
+        invoiceCode,
+        initialOrder.id,
+        periodEnd,
+      );
+      return;
+    }
+  }
+
+  if (subscription.last_invoice_code === invoiceCode) {
+    if (subscription.last_order_id) await grantOrder(subscription.last_order_id);
+    return;
+  }
+
+  const { data: existingOrder, error: existingError } = await db
+    .from('orders')
+    .select('id')
+    .eq('kind', 'platform_subscription')
+    .contains('metadata', { invoiceCode })
+    .maybeSingle();
+  if (existingError) throw existingError;
+  if (existingOrder) {
+    await grantOrder(existingOrder.id);
+    return;
+  }
+
+  const verified = await paystack.verifyTransaction(reference);
+  if (verified.status !== 'success') {
+    throw new Error(`Paystack Premium renewal ${reference} is ${verified.status}`);
+  }
+  const amount = Number(verified.amount);
+  const currency = normalizeCurrency(verified.currency);
+  if (amount !== subscription.amount_cents || currency !== subscription.currency) {
+    throw new Error(
+      `Premium renewal amount mismatch: expected ${subscription.amount_cents} ${subscription.currency}, got ${amount} ${currency}`,
+    );
+  }
+
+  const buyerEmail = await buyerEmailFor(subscription.buyer_id);
+  const paidEmail = verified.customer?.email?.toLowerCase();
+  if (buyerEmail && paidEmail && paidEmail !== buyerEmail.toLowerCase()) {
+    throw new Error('Premium renewal customer email does not match the buyer');
+  }
+
+  const periodEnd = isoOrNull(data?.period_end) ?? isoOrNull(data?.subscription?.next_payment_date);
+  const orderId = randomUUID();
+  const interval = subscription.interval === 'year' ? 'year' : 'month';
+
+  const { error: insertError } = await db.from('orders').insert({
+    id: orderId,
+    buyer_id: subscription.buyer_id,
+    status: 'paid',
+    currency,
+    total_cents: amount,
+    kind: 'platform_subscription',
+    target_id: 'kith-premium',
+    seller_id: null,
+    fee_cents: amount,
+    seller_cents: 0,
+    provider: 'paystack',
+    provider_transaction_id: reference,
+    metadata: {
+      planId: subscription.plan_id,
+      interval,
+      renewal: true,
+      subscriptionId: subscription.provider_subscription_id,
+      invoiceCode,
+      periodEnd,
+      provider: 'paystack',
+    },
+    funds_held: false,
+    paid_at: new Date().toISOString(),
+  });
+
+  if (insertError) {
+    if (insertError.code === '23505') {
+      const { data: paidOrder, error: paidError } = await db
+        .from('orders')
+        .select('id')
+        .eq('provider_transaction_id', reference)
+        .maybeSingle();
+      if (paidError) throw paidError;
+      if (paidOrder) {
+        await grantOrder(paidOrder.id);
+        await updatePlatformSubscriptionPeriod(
+          subscription.id,
+          subscription.buyer_id,
+          invoiceCode,
+          paidOrder.id,
+          periodEnd,
+        );
+        return;
+      }
+    }
+    throw insertError;
+  }
+
+  await grantOrder(orderId);
+  await updatePlatformSubscriptionPeriod(
+    subscription.id,
+    subscription.buyer_id,
+    invoiceCode,
+    orderId,
+    periodEnd,
+  );
+}
+
+async function updatePlatformSubscriptionPeriod(
+  id: string,
+  buyerId: string,
+  invoiceCode: string,
+  orderId: string,
+  periodEnd: string | null,
+): Promise<void> {
+  const { error } = await supabaseAdmin()
+    .from('platform_subscriptions')
+    .update({
+      status: 'active',
+      last_invoice_code: invoiceCode,
+      last_order_id: orderId,
+      ...(periodEnd ? { current_period_end: periodEnd } : {}),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', id);
+  if (error) throw error;
+
+  await mergePremiumUser(buyerId, {
+    premiumStatus: 'active',
+    premiumRenewalCancelledAt: null,
+  });
+}
+
 /**
  * Links a Paystack subscription to the pending community subscription created before checkout.
  * Paystack identifies the payer by plan + customer email, which is the email we sent to checkout.
@@ -1653,6 +2594,8 @@ async function handlePaystackSubscriptionCreated(data: any): Promise<void> {
     console.error('Paystack subscription.create is missing a plan or subscription code');
     return;
   }
+
+  if (await handlePaystackPlatformSubscriptionCreated(data, planCode, subscriptionCode)) return;
 
   const db = supabaseAdmin();
   const { data: plans, error: planError } = await db
@@ -1753,6 +2696,13 @@ async function handlePaystackSubscriptionInvoice(data: any): Promise<void> {
 
   const paid = data?.paid === true || data?.paid === 1;
   if (!paid || data?.status !== 'success') return;
+
+  // Kith Premium subscriptions share the same Paystack webhook shape as community memberships.
+  const platform = await platformSubscriptionByCode(subscriptionCode);
+  if (platform) {
+    await handlePlatformSubscriptionInvoice(data, platform);
+    return;
+  }
 
   const db = supabaseAdmin();
   const { data: subscription, error: subscriptionError } = await db
@@ -1895,6 +2845,18 @@ async function handlePaystackSubscriptionFailed(data: any): Promise<void> {
   const subscriptionCode = paystackSubscriptionCode(data);
   if (!subscriptionCode) return;
 
+  const platform = await platformSubscriptionByCode(subscriptionCode);
+  if (platform) {
+    const { error } = await supabaseAdmin()
+      .from('platform_subscriptions')
+      .update({ status: 'attention', updated_at: new Date().toISOString() })
+      .eq('id', platform.id);
+    if (error) throw error;
+    // Keep access through the paid period and grace; reconcile removes it when grace ends.
+    await mergePremiumUser(platform.buyer_id, { premiumStatus: 'attention' });
+    return;
+  }
+
   const db = supabaseAdmin();
   const { data: subscription, error } = await db
     .from('community_subscriptions')
@@ -1932,6 +2894,18 @@ async function setPaystackSubscriptionStatus(data: any, status: string): Promise
   const subscriptionCode = paystackSubscriptionCode(data);
   if (!subscriptionCode) return;
 
+  const platform = await platformSubscriptionByCode(subscriptionCode);
+  if (platform) {
+    const { error } = await supabaseAdmin()
+      .from('platform_subscriptions')
+      .update({ status, updated_at: new Date().toISOString() })
+      .eq('id', platform.id);
+    if (error) throw error;
+    // Turning off auto-renew keeps the period the buyer already paid for.
+    await mergePremiumUser(platform.buyer_id, { premiumStatus: status });
+    return;
+  }
+
   const db = supabaseAdmin();
   const { data: subscription, error } = await db
     .from('community_subscriptions')
@@ -1956,6 +2930,39 @@ async function setPaystackSubscriptionStatus(data: any, status: string): Promise
 async function handlePaystackSubscriptionDisabled(data: any): Promise<void> {
   const subscriptionCode = paystackSubscriptionCode(data);
   if (!subscriptionCode) return;
+
+  const platform = await platformSubscriptionByCode(subscriptionCode);
+  if (platform) {
+    const periodEnd = platform.current_period_end ? new Date(platform.current_period_end) : null;
+    const stillPaid =
+      !!periodEnd && !Number.isNaN(periodEnd.getTime()) && periodEnd.getTime() > Date.now();
+    const complete = data?.status === 'complete';
+    const status = complete ? 'completed' : stillPaid ? 'non-renewing' : 'cancelled';
+
+    const { error } = await supabaseAdmin()
+      .from('platform_subscriptions')
+      .update({ status, updated_at: new Date().toISOString() })
+      .eq('id', platform.id);
+    if (error) throw error;
+
+    if (stillPaid) {
+      const endIso = periodEnd!.toISOString();
+      await mergePremiumUser(platform.buyer_id, {
+        isPremium: true,
+        premiumUntil: endIso,
+        premiumUntilMs: periodEnd!.getTime(),
+        premiumStatus: complete ? 'completed' : 'non-renewing',
+      });
+    } else {
+      await mergePremiumUser(platform.buyer_id, {
+        isPremium: false,
+        premiumUntil: periodEnd ? periodEnd.toISOString() : null,
+        premiumUntilMs: periodEnd ? periodEnd.getTime() : null,
+        premiumStatus: complete ? 'completed' : 'cancelled',
+      });
+    }
+    return;
+  }
 
   const db = supabaseAdmin();
   const { data: subscription, error } = await db
@@ -2245,6 +3252,8 @@ async function grantOrder(orderId: string): Promise<void> {
     await grantProductPromotion(order);
   } else if (order.kind === 'community_membership') {
     await grantCommunityMembership(order);
+  } else if (order.kind === 'platform_subscription') {
+    await grantPlatformSubscription(order);
   } else if (order.kind === 'love_contribution') {
     await grantLoveContribution(order);
   }
@@ -2463,6 +3472,72 @@ async function grantCommunityMembership(order: OrderRow): Promise<void> {
     } else {
       tx.set(memberRef, { ...existing, ...base }, { merge: true });
     }
+  });
+}
+
+/**
+ * Grants or extends Kith Premium. Idempotent per order id; renewals extend from the later of "now"
+ * and the current expiry, so a late webhook never shortens access.
+ */
+async function grantPlatformSubscription(order: OrderRow): Promise<void> {
+  const interval = order.metadata?.interval === 'year' ? 'year' : 'month';
+  const planId =
+    typeof order.metadata?.planId === 'string'
+      ? order.metadata.planId
+      : interval === 'year'
+        ? 'yearly_ngn'
+        : 'monthly_ngn';
+  const explicit =
+    typeof order.metadata?.periodEnd === 'string' ? new Date(order.metadata.periodEnd) : null;
+  // `subscription.create` often arrives before the first invoice. Its next payment date is the
+  // authoritative end of the initial period when the order metadata does not carry one.
+  let periodEnd = explicit;
+  if (!periodEnd) {
+    const { data: subRow } = await supabaseAdmin()
+      .from('platform_subscriptions')
+      .select('current_period_end')
+      .eq('buyer_id', order.buyer_id)
+      .maybeSingle();
+    if (subRow?.current_period_end) periodEnd = new Date(String(subRow.current_period_end));
+  }
+
+  const fs = firestoreAdmin();
+  const ref = fs.doc(`users/${order.buyer_id}`);
+  await fs.runTransaction(async tx => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new Error('Premium buyer account no longer exists');
+    const existing = snap.data() ?? {};
+    if (existing.premiumLastOrderId === order.id) return;
+
+    const existingUntil = existing.premiumUntil ? Date.parse(existing.premiumUntil) : 0;
+    const start = Math.max(Date.now(), Number.isFinite(existingUntil) ? existingUntil : 0);
+
+    let until: string;
+    if (periodEnd && !Number.isNaN(periodEnd.getTime()) && periodEnd.getTime() > Math.max(start, Date.now() - DAY)) {
+      until = periodEnd.toISOString();
+    } else {
+      until = addMonthsIso(start, interval === 'year' ? 12 : 1);
+    }
+    const untilMs = Date.parse(until);
+
+    tx.set(
+      ref,
+      {
+        isPremium: true,
+        premiumUntil: until,
+        premiumUntilMs: Number.isFinite(untilMs) ? untilMs : null,
+        premiumPlan: planId,
+        premiumInterval: interval,
+        premiumStatus: 'active',
+        premiumStartedAt:
+          typeof existing.premiumStartedAt === 'string' && existing.premiumStartedAt
+            ? existing.premiumStartedAt
+            : new Date().toISOString(),
+        premiumRenewalCancelledAt: null,
+        premiumLastOrderId: order.id,
+      },
+      { merge: true },
+    );
   });
 }
 
@@ -3152,4 +4227,6 @@ export const __testing = {
   parseCommunityFee,
   payoutHoldDays,
   refundCreatorDebit,
+  resolvePremiumPlanId,
+  premiumPlanOptions,
 };

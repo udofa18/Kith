@@ -265,8 +265,8 @@ export interface CreatePlanInput {
   name: string;
   amountMinor: number;
   currency: string;
-  /** Currently only monthly community memberships are sold. */
-  interval?: 'monthly';
+  /** Community memberships are monthly; Kith Premium also sells yearly plans. */
+  interval?: 'monthly' | 'annually';
   description?: string;
 }
 

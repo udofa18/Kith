@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Clock, Hash, Search } from 'lucide-react';
 import Avatar from '../../components/ui/Avatar';
 import VerifiedBadge from '../../components/VerifiedBadge';
+import { PremiumMark, PremiumName } from '../../components/PremiumName';
 import { useCurrentUser } from '../../contexts/CurrentUserContext';
 import { addRecentSearch, clearRecentSearches, getRecentSearches, searchPeople, searchTopics } from './api';
 
@@ -11,7 +12,7 @@ type Option =
   | { kind: 'query'; label: string }
   | { kind: 'recent'; label: string }
   | { kind: 'topic'; tag: string; count: number }
-  | { kind: 'person'; id: string; name: string; username: string; photo: string; verified: boolean };
+  | { kind: 'person'; id: string; name: string; username: string; photo: string; verified: boolean; isPremium: boolean; premiumStyle: string | null };
 
 function useDebounced<T>(value: T, ms: number) {
   const [debounced, setDebounced] = useState(value);
@@ -58,7 +59,7 @@ export default function SearchBox({ autoFocus = false }: { autoFocus?: boolean }
     ? [
         { kind: 'query', label: typed },
         ...(enabled ? topics.map(t => ({ kind: 'topic' as const, tag: t.tag, count: t.count })) : []),
-        ...(enabled ? people.map(p => ({ kind: 'person' as const, id: p.id, name: p.displayName, username: p.username, photo: p.photo, verified: p.verified })) : []),
+        ...(enabled ? people.map(p => ({ kind: 'person' as const, id: p.id, name: p.displayName, username: p.username, photo: p.photo, verified: p.verified, isPremium: p.isPremium, premiumStyle: p.premiumStyle })) : []),
       ]
     : recent.map(label => ({ kind: 'recent' as const, label }));
 
@@ -191,7 +192,17 @@ function OptionRow({ option }: { option: Option }) {
         <>
           <Avatar src={option.photo} seed={option.id} size={32} />
           <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1 font-medium truncate">{option.name}<VerifiedBadge verified={option.verified} /></span>
+            <span className="flex items-center gap-1 font-medium truncate">
+              <PremiumName
+                name={option.name}
+                userId={option.id}
+                isPremium={option.isPremium}
+                premiumStyle={option.premiumStyle}
+                className="truncate"
+              />
+              <VerifiedBadge verified={option.verified} />
+              <PremiumMark userId={option.id} isPremium={option.isPremium} premiumStyle={option.premiumStyle} />
+            </span>
             {option.username && <span className="block text-xs text-black/50 dark:text-white/50 truncate">@{option.username}</span>}
           </span>
         </>

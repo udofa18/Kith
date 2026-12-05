@@ -14,6 +14,8 @@ export interface PersonResult {
   photo: string;
   bio: string;
   verified: boolean;
+  isPremium: boolean;
+  premiumStyle: string | null;
 }
 
 export interface TopicResult {
@@ -63,6 +65,8 @@ export async function searchPeople(raw: string, max = 8, minLength = 2): Promise
       photo: u.profileImage || u.photoURL || '',
       bio: u.bio || '',
       verified: !!u.verified,
+      isPremium: u.isPremium === true,
+      premiumStyle: typeof u.premiumStyle === 'string' ? u.premiumStyle : null,
     });
   };
   for (const result of settled) {

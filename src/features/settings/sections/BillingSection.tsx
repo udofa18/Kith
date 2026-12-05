@@ -27,8 +27,8 @@ export default function BillingSection(_props: SectionProps) {
           </Button>
         </SettingRow>
         <SettingRow
-          title="Community memberships & receipts"
-          description="See every paid community subscription, the period each payment covered, and printable receipts."
+          title="Kith Premium, memberships & receipts"
+          description="Manage Kith Premium, see every paid community subscription, the period each payment covered, and printable receipts."
         >
           <Button variant="ghost" size="sm" rightIcon={<ExternalLink size={12} />} onClick={() => navigate('/billing')}>
             Billing &amp; receipts

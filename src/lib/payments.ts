@@ -114,7 +114,7 @@ export async function savePayoutAccount(bankCode: string, accountNumber: string)
   return data.payoutAccount;
 }
 
-export type CheckoutKind = 'product' | 'event_ticket' | 'event_boost' | 'product_boost' | 'community_membership';
+export type CheckoutKind = 'product' | 'event_ticket' | 'event_boost' | 'product_boost' | 'community_membership' | 'platform_subscription';
 
 /**
  * The server prices the target itself. The browser only sends what is being bought (and a boost
@@ -440,6 +440,84 @@ export interface MyMembershipsResponse {
 /** The signed-in member's memberships and every membership payment they have made. */
 export function getMyMemberships(): Promise<MyMembershipsResponse> {
   return request<MyMembershipsResponse>('/api/payments/community/billing');
+}
+
+// ---------------------------------------------------------------------------
+// Kith Premium
+// ---------------------------------------------------------------------------
+
+export type PremiumInterval = 'month' | 'year';
+
+export interface PremiumPlanOption {
+  id: string;
+  label: string;
+  currency: CheckoutCurrency;
+  amountMinor: number;
+  interval: PremiumInterval;
+}
+
+export interface PremiumSubscription {
+  planId: string;
+  status: string;
+  state: MembershipState;
+  interval: PremiumInterval;
+  currency: string;
+  amountCents: number;
+  currentPeriodEnd: string | null;
+  accessUntil: string | null;
+  canCancelRenewal: boolean;
+  providerSubscriptionId: string | null;
+  lastPaidAt: string | null;
+  lastOrderId: string | null;
+}
+
+export interface PremiumReceipt {
+  orderId: string;
+  planId: string | null;
+  amountCents: number;
+  currency: string;
+  paidAt: string | null;
+  periodStart: string | null;
+  periodEnd: string | null;
+  provider: string;
+  providerTransactionId: string | null;
+  status: string;
+}
+
+export interface MyPremiumResponse {
+  /** Fixed server-owned plan options. Amounts are authoritative. */
+  plans: PremiumPlanOption[];
+  premium: PremiumSubscription | null;
+  receipts: PremiumReceipt[];
+  entitlement: {
+    isPremium: boolean;
+    premiumUntil: string | null;
+    premiumStyle: string | null;
+  };
+}
+
+/** The signed-in buyer's Kith Premium plan, fixed plan options and payment history. */
+export function getMyPremium(): Promise<MyPremiumResponse> {
+  return request<MyPremiumResponse>('/api/payments/premium');
+}
+
+/** Starts one Premium plan. The server prices `planId`; the browser never sends an amount. */
+export async function startPremiumCheckout(planId: string): Promise<CheckoutResult> {
+  const result = await beginCheckout('platform_subscription', 'kith-premium', planId);
+  return result;
+}
+
+/** Stops auto-renewal. `period_end` keeps the paid period; `now` gives it up immediately. */
+export function cancelPlatformSubscription(
+  mode: 'period_end' | 'now' = 'period_end',
+): Promise<{ cancelled: boolean; mode?: string; accessUntil?: string | null; graceUntil?: string | null }> {
+  return request<{ cancelled: boolean; mode?: string; accessUntil?: string | null; graceUntil?: string | null }>(
+    '/api/payments/cancel-premium',
+    {
+      method: 'POST',
+      body: { mode },
+    },
+  );
 }
 
 export interface Receipt {
