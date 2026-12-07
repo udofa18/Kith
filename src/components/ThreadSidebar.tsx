@@ -9,6 +9,7 @@ import AnimatedEmojiRenderer, { isSoloEmoji } from './AnimatedEmojiRenderer';
 import SafeAnimatedEmoji from './SafeAnimatedEmoji';
 import { LoadingBot } from './loading/LoadingBot';
 import Avatar from './ui/Avatar';
+import { PremiumMark, PremiumName } from './PremiumName';
 
 interface ThreadSidebarProps {
   communityId: string;
@@ -130,7 +131,7 @@ export default function ThreadSidebar({ communityId, channelId, parentMessageId,
           <div className="pb-5 border-b border-foreground/10 flex gap-3">
             <Avatar src={parent.authorPhoto} seed={parent.authorUid || parent.id} size={40} />
             <div className="min-w-0 flex-1">
-              <p className="flex items-baseline gap-2"><span className="font-semibold text-sm">{parent.authorName}</span><span className="text-xs text-foreground/40">{formatDate(parent.createdAt, 'MMM d, HH:mm')}</span></p>
+              <p className="flex items-baseline gap-2"><PremiumName name={parent.authorName} userId={parent.authorUid} className="font-semibold text-sm" /><PremiumMark userId={parent.authorUid} size={9} /><span className="text-xs text-foreground/40">{formatDate(parent.createdAt, 'MMM d, HH:mm')}</span></p>
               <div className="text-sm text-foreground/85 leading-relaxed whitespace-pre-wrap break-words"><Body content={parent.content || ''} size="lg" /></div>
             </div>
           </div>
@@ -149,7 +150,8 @@ export default function ThreadSidebar({ communityId, channelId, parentMessageId,
               <Avatar src={r.authorPhoto} seed={r.authorUid || r.id} size={32} />
               <div className="min-w-0 flex-1">
                 <p className="flex items-baseline gap-2">
-                  <span className="font-semibold text-sm">{r.authorName}</span>
+                  <PremiumName name={r.authorName} userId={r.authorUid} className="font-semibold text-sm" />
+                  <PremiumMark userId={r.authorUid} size={9} />
                   <span className="text-xs text-foreground/40">{formatDate(r.createdAt, 'MMM d, HH:mm')}</span>
                   {(r.authorUid === me || canModerate) && (
                     <button onClick={() => remove(r)} aria-label="Delete reply" className="ml-auto p-1 rounded text-foreground/30 hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100"><Trash2 size={13} /></button>

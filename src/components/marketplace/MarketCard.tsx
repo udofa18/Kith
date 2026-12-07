@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { BookOpen, Box, Briefcase, Globe, GraduationCap, Layers, Music, Package, Star, Video } from 'lucide-react';
 import { Badge } from '../ui';
+import { PremiumMark, PremiumName } from '../PremiumName';
 import { cn } from '../../lib/cn';
 import { formatPrice } from '../../lib/payments';
 import { MarketProduct, PRODUCT_TYPES, buyerHourlyCents, buyerPriceCents, pricingModeOf, productHref, ratingOf } from '../../lib/marketplace';
@@ -93,7 +94,14 @@ export default function MarketCard({ product, className }: { product: MarketProd
             <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-primary/15 text-[9px] font-bold text-primary">
               {initialsOf(product.creator_name)}
             </span>
-            <span className="truncate">{product.creator_name || 'Creator'}</span>
+            <span className="flex min-w-0 items-center gap-1">
+              <PremiumName
+                name={product.creator_name || 'Creator'}
+                userId={product.creator_uid}
+                className="truncate"
+              />
+              <PremiumMark userId={product.creator_uid} size={9} className="shrink-0" />
+            </span>
           </div>
         </div>
 

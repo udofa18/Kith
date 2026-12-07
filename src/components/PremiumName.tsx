@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { Sparkles } from 'lucide-react';
 import { db } from '../firebase';
@@ -122,6 +122,7 @@ interface PremiumNameProps {
   className?: string;
   as?: 'span' | 'h1' | 'h2' | 'h3' | 'p' | 'div';
   title?: string;
+  style?: CSSProperties;
 }
 
 /** A display name with the premium gradient treatment when the member has it. */
@@ -133,12 +134,14 @@ export function PremiumName({
   className = '',
   as: Tag = 'span',
   title,
+  style,
 }: PremiumNameProps) {
   const premium = useUserPremium(userId, isPremium, premiumStyle);
   return (
     <Tag
       className={premium.isPremium ? premiumNameClass(premium.style, className) : className}
       title={title ?? (premium.isPremium ? 'Kith Premium member' : undefined)}
+      style={style}
     >
       {name}
     </Tag>

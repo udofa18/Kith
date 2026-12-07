@@ -3,6 +3,7 @@ import { Check, Copy, ExternalLink, Github, Globe, Linkedin, Lock, Pencil, Twitt
 import { CommunityIcon, communityHue } from '../CommunityCard';
 import Avatar from '../ui/Avatar';
 import VerifiedBadge from '../VerifiedBadge';
+import { PremiumMark, PremiumName } from '../PremiumName';
 import { categoryLabel, categoryOf } from '../../lib/communityCategories';
 import { feeOf, formatFee } from '../../lib/communityPricing';
 import { formatDate } from '../../lib/utils';
@@ -102,7 +103,22 @@ export default function CommunityAbout({ community, communityId, members, needsA
                     <Link to={`/creators/${m.id}`} className="flex items-center gap-3 p-2 rounded-lg hover:bg-foreground/5">
                       <Avatar src={m.user?.profileImage || m.user?.photoURL} seed={m.id} size={36} />
                       <span className="min-w-0">
-                        <span className="flex items-center gap-1 text-sm font-medium"><span className="truncate">{m.user?.displayName || m.user?.username || 'Member'}</span><VerifiedBadge verified={m.user?.verified} /></span>
+                        <span className="flex items-center gap-1 text-sm font-medium">
+                          <PremiumName
+                            name={m.user?.displayName || m.user?.username || 'Member'}
+                            userId={m.id}
+                            isPremium={m.user ? m.user.isPremium === true : undefined}
+                            premiumStyle={m.user?.premiumStyle}
+                            className="truncate"
+                          />
+                          <VerifiedBadge verified={m.user?.verified} />
+                          <PremiumMark
+                            userId={m.id}
+                            isPremium={m.user ? m.user.isPremium === true : undefined}
+                            premiumStyle={m.user?.premiumStyle}
+                            size={9}
+                          />
+                        </span>
                         <span className="block text-xs text-foreground/50 capitalize">{m.role}</span>
                       </span>
                     </Link>

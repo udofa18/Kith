@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Megaphone, Star, Trophy } from 'lucide-react';
 import { Badge, Card, Skeleton } from '../ui';
+import { PremiumMark, PremiumName } from '../PremiumName';
 import { initialsOf, typeLabel } from './MarketCard';
 import { fetchPromoted, fetchTopSellers, buyerHourlyCents, buyerPriceCents, pricingModeOf, MarketProduct, productHref, TopSeller } from '../../lib/marketplace';
 import { formatPrice } from '../../lib/payments';
@@ -50,7 +51,14 @@ export function TopSellers() {
                     {initialsOf(s.creator_name)}
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold">{s.creator_name || 'Creator'}</span>
+                    <span className="flex min-w-0 items-center gap-1 text-sm font-semibold">
+                      <PremiumName
+                        name={s.creator_name || 'Creator'}
+                        userId={s.creator_uid}
+                        className="truncate"
+                      />
+                      <PremiumMark userId={s.creator_uid} size={9} className="shrink-0" />
+                    </span>
                     <span className="flex items-center gap-2 text-xs text-muted-foreground">
                       {rating !== null && Number.isFinite(rating) ? (
                         <>

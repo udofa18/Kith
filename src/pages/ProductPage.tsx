@@ -20,6 +20,7 @@ import { auth } from '../firebase';
 import { supabase } from '../supabase';
 import { Badge, Button, Card, EmptyState, Skeleton, Textarea } from '../components/ui';
 import { LoadingBot } from '../components/loading/LoadingBot';
+import { PremiumMark, PremiumName } from '../components/PremiumName';
 import BuyButton from '../components/marketplace/BuyButton';
 import MarketCard, { initialsOf, typeLabel } from '../components/marketplace/MarketCard';
 import {
@@ -281,12 +282,17 @@ export default function ProductPage() {
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm text-muted-foreground">
                 <Link
                   to={`/creators/${product.creator_uid}`}
-                  className="flex items-center gap-2 font-semibold text-foreground hover:underline"
+                  className="flex min-w-0 items-center gap-2 font-semibold text-foreground hover:underline"
                 >
                   <span className="grid h-7 w-7 place-items-center rounded-full bg-primary/15 text-[10px] font-bold text-primary">
                     {initialsOf(product.creator_name)}
                   </span>
-                  {product.creator_name || 'Creator'}
+                  <PremiumName
+                    name={product.creator_name || 'Creator'}
+                    userId={product.creator_uid}
+                    className="truncate"
+                  />
+                  <PremiumMark userId={product.creator_uid} size={10} className="shrink-0" />
                 </Link>
                 {rating !== null && (
                   <span className="flex items-center gap-1.5">
@@ -499,7 +505,14 @@ export default function ProductPage() {
                     {initialsOf(product.creator_name)}
                   </span>
                   <div className="min-w-0">
-                    <p className="truncate font-semibold">{product.creator_name || 'Creator'}</p>
+                    <p className="flex min-w-0 items-center gap-1 font-semibold">
+                      <PremiumName
+                        name={product.creator_name || 'Creator'}
+                        userId={product.creator_uid}
+                        className="truncate"
+                      />
+                      <PremiumMark userId={product.creator_uid} size={10} className="shrink-0" />
+                    </p>
                     <p className="text-xs text-muted-foreground">Creator on Kith</p>
                   </div>
                 </div>
@@ -694,7 +707,14 @@ function ReviewsSection({
                   <span className="grid h-8 w-8 place-items-center rounded-full bg-primary/15 text-[11px] font-bold text-primary">
                     {initialsOf(r.users?.display_name ?? null)}
                   </span>
-                  <span className="text-sm font-semibold">{r.users?.display_name || 'Buyer'}</span>
+                  <span className="flex min-w-0 items-center gap-1 text-sm font-semibold">
+                    <PremiumName
+                      name={r.users?.display_name || 'Buyer'}
+                      userId={r.user_id}
+                      className="truncate"
+                    />
+                    <PremiumMark userId={r.user_id} size={10} className="shrink-0" />
+                  </span>
                 </div>
                 <div className="flex gap-0.5" aria-label={`${r.rating} out of 5 stars`}>
                   {[1, 2, 3, 4, 5].map(n => (

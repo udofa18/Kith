@@ -19,6 +19,7 @@ import { auth } from '../firebase';
 import Avatar from '../components/ui/Avatar';
 import { LoadingBot } from '../components/loading/LoadingBot';
 import VerifiedBadge from '../components/VerifiedBadge';
+import { PremiumMark, PremiumName } from '../components/PremiumName';
 import MarketCard from '../components/marketplace/MarketCard';
 import { Button, EmptyState, Input, Select, Skeleton } from '../components/ui';
 import { cn } from '../lib/cn';
@@ -239,9 +240,23 @@ export default function CreatorShop() {
           </div>
 
           <div className="mt-3">
-            <h1 className="flex items-center gap-1.5 font-display text-2xl font-extrabold leading-tight tracking-[-0.03em]">
-              <span className="truncate">{name}</span>
+            <h1 className="flex min-w-0 items-center gap-1.5 font-display text-2xl font-extrabold leading-tight tracking-[-0.03em]">
+              <PremiumName
+                as="span"
+                name={name}
+                userId={id}
+                isPremium={profile.data.isPremium === true}
+                premiumStyle={profile.data.premiumStyle}
+                className="truncate"
+              />
               <VerifiedBadge verified={!!profile.data.verified} size={20} />
+              <PremiumMark
+                userId={id}
+                isPremium={profile.data.isPremium === true}
+                premiumStyle={profile.data.premiumStyle}
+                size={14}
+                className="shrink-0"
+              />
             </h1>
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
               {handle && <span className="font-mono text-[13px]">@{handle}</span>}

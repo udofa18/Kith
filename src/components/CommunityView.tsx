@@ -39,6 +39,7 @@ import CommunityDetailsModal from './CommunityDetailsModal';
 import { updateDailyStats } from '../lib/stats';
 import { formatDate } from '../lib/utils';
 import VerifiedBadge from './VerifiedBadge';
+import { PremiumMark, PremiumName } from './PremiumName';
 import { CommunityIcon, communityHue } from './CommunityCard';
 import Avatar from './ui/Avatar';
 import { categoryLabel, categoryOf } from '../lib/communityCategories';
@@ -372,6 +373,21 @@ export default function CommunityView({ communityId }: { communityId: string }) 
     }, 2 * 60_000);
     return () => clearInterval(t);
   }, [memberIds]);
+
+  // Keep the signed-in member's own Premium badge live. Community rows are built from cached
+  // profile snapshots, and the two-minute refresh is too slow to reflect a purchase that just
+  // completed in another tab.
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    const unsub = onSnapshot(doc(db, 'users', uid), snap => {
+      if (!snap.exists()) return;
+      const profile = snap.data();
+      profileCache.current.set(uid, profile);
+      setMembers(prev => prev.map(m => (m.id === uid ? { ...m, user: profile } : m)));
+    });
+    return () => unsub();
+  }, []);
 
   useEffect(() => {
     if (!communityId || !activeChannelId || activeTab !== 'channels') {
@@ -1114,7 +1130,8 @@ export default function CommunityView({ communityId }: { communityId: string }) 
                                       <div className="w-5 h-5 rounded-full bg-foreground/10 overflow-hidden">
                                         <img src={(msg.authorPhoto && msg.authorPhoto.trim() !== '') ? msg.authorPhoto : `https://api.dicebear.com/7.x/avataaars/svg?seed=${msg.authorId}`} alt="" />
                                       </div>
-                                      <span className="text-xs font-bold text-foreground/80">{msg.authorName}</span>
+                                      <PremiumName name={msg.authorName} userId={msg.authorId} className="text-xs font-bold text-foreground/80" />
+                                      <PremiumMark userId={msg.authorId} size={9} />
                                     </div>
                                     <p className="text-xs text-foreground/60 line-clamp-3 mb-3 leading-relaxed">
                                       {msg.content}
@@ -1224,7 +1241,7 @@ export default function CommunityView({ communityId }: { communityId: string }) 
               <div className="flex items-center gap-3 min-w-0">
                 <Pin size={16} className="text-amber-500 fill-current shrink-0" />
                 <p className="text-sm font-medium text-foreground truncate">
-                  <span className="font-bold text-amber-600 dark:text-amber-400">{lastPinnedMessage.authorName}:</span> {lastPinnedMessage.content}
+                  <PremiumName name={lastPinnedMessage.authorName} userId={lastPinnedMessage.authorId} className="font-bold text-amber-600 dark:text-amber-400" />: {lastPinnedMessage.content}
                 </p>
               </div>
               <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-bold text-[10px] uppercase tracking-widest opacity-0 group-hover:opacity-100 transition-opacity">
@@ -1532,7 +1549,23 @@ function MemberRow({ member, roles, online, now }: { member: any; roles: any[]; 
           {online && <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-green-500 ring-2 ring-background" />}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-sm font-medium truncate" style={customRoles[0]?.color ? { color: customRoles[0].color } : undefined}>{name}</span>
+          <span className="flex items-center gap-1 min-w-0">
+            <PremiumName
+              as="span"
+              name={name}
+              userId={member.id}
+              isPremium={u ? u.isPremium === true : undefined}
+              premiumStyle={u?.premiumStyle}
+              className="block text-sm font-medium truncate"
+              style={customRoles[0]?.color ? { color: customRoles[0].color } : undefined}
+            />
+            <PremiumMark
+              userId={member.id}
+              isPremium={u ? u.isPremium === true : undefined}
+              premiumStyle={u?.premiumStyle}
+              size={9}
+            />
+          </span>
           <span className="block text-[11px] text-foreground/45 truncate">
             {customRoles.length ? customRoles.map((r: any) => r.name).join(' · ') : presence && !online ? presence : u?.username ? `@${u.username}` : ''}
           </span>

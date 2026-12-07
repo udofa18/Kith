@@ -40,6 +40,7 @@ import { channelTypeInfo } from '../lib/channelTypes';
 import LinkPreview, { firstUrl } from './post/LinkPreview';
 import UserHoverCard from './UserHoverCard';
 import VerifiedBadge from './VerifiedBadge';
+import { PremiumMark, PremiumName } from './PremiumName';
 
 interface ChannelViewProps {
   communityId: string;
@@ -1146,9 +1147,23 @@ export default function ChannelView({
           {showHeader && (
             <div className="flex items-center gap-1.5 flex-wrap leading-tight">
               <UserHoverCard userId={msg.authorUid} communityId={communityId}>
-                <span className="text-[15px] font-semibold hover:underline cursor-pointer" style={nameColor ? { color: nameColor } : undefined}>{authorName}</span>
+                <span className="hover:underline cursor-pointer" style={nameColor ? { color: nameColor } : undefined}>
+                  <PremiumName
+                    name={authorName}
+                    userId={msg.authorUid}
+                    isPremium={authorMember?.user ? authorMember.user.isPremium === true : undefined}
+                    premiumStyle={authorMember?.user?.premiumStyle}
+                    className="text-[15px] font-semibold"
+                  />
+                </span>
               </UserHoverCard>
               <VerifiedBadge userId={msg.authorUid} />
+              <PremiumMark
+                userId={msg.authorUid}
+                isPremium={authorMember?.user ? authorMember.user.isPremium === true : undefined}
+                premiumStyle={authorMember?.user?.premiumStyle}
+                size={10}
+              />
               {msg.isBot && <span className="px-1.5 py-0.5 rounded bg-primary/15 text-primary text-[10px] font-semibold">Bot</span>}
               {staff && <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${staff.cls}`}>{staff.label}</span>}
               {memberRoles.slice(0, staff ? 1 : 2).map((r: any) => (
