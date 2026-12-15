@@ -2,19 +2,21 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { useLocation } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
 import { PenLine, X } from 'lucide-react';
-import { toast } from 'react-hot-toast';
 import PostEditor from './PostEditor';
 import ConfirmModal from './ConfirmModal';
+import { usePostQueue } from '../features/compose/PostQueueContext';
 
 /**
  * Floating "create post" button plus the dialog it opens.
  * Full-screen sheet on phones, centered dialog on larger screens.
+ *
+ * Open state lives in the posting queue so a failed post can reopen the dialog with
+ * its draft, and so closing on Post is instant while the upload continues.
  */
 export default function ComposeFab({ hidden = false }: { hidden?: boolean }) {
   const location = useLocation();
-  const [open, setOpen] = useState(false);
+  const { composeOpen, openCompose } = usePostQueue();
 
   // Views with their own composer or a full-screen layout don't need the floating button.
   const view = new URLSearchParams(location.search).get('view');
@@ -23,12 +25,12 @@ export default function ComposeFab({ hidden = false }: { hidden?: boolean }) {
   return (
     <>
       <AnimatePresence>
-        {!suppressed && !open && (
+        {!suppressed && !composeOpen && (
           <motion.button
             initial={{ scale: 0.8, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.8, opacity: 0 }}
-            onClick={() => setOpen(true)}
+            onClick={() => openCompose()}
             aria-label="Create post"
             title="Create post"
             className="fixed bottom-[calc(4.9rem+env(safe-area-inset-bottom))] right-4 md:bottom-6 md:right-6 z-40 w-14 h-14 rounded-full bg-primary text-white shadow-lg shadow-primary/30 flex items-center justify-center hover:bg-primary/90 active:scale-95 transition"
@@ -37,17 +39,28 @@ export default function ComposeFab({ hidden = false }: { hidden?: boolean }) {
           </motion.button>
         )}
       </AnimatePresence>
-      <ComposeDialog open={open} onClose={() => setOpen(false)} />
+      <ComposeDialog />
     </>
   );
 }
 
-export function ComposeDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const queryClient = useQueryClient();
+export function ComposeDialog() {
+  const {
+    composeOpen: open,
+    composeDraft,
+    closeCompose,
+    clearComposeDraft,
+    discardComposeDraft,
+  } = usePostQueue();
   const [dirty, setDirty] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
-  const requestClose = () => (dirty ? setConfirmDiscard(true) : onClose());
+  const finishClose = () => {
+    setDirty(false);
+    closeCompose();
+  };
+
+  const requestClose = () => (dirty ? setConfirmDiscard(true) : finishClose());
 
   useEffect(() => {
     if (!open) return;
@@ -62,11 +75,11 @@ export function ComposeDialog({ open, onClose }: { open: boolean; onClose: () =>
     };
   }, [open, dirty]);
 
+  // Post is now background work: close immediately and let the queue card report progress.
   const onPosted = () => {
     setDirty(false);
-    onClose();
-    queryClient.invalidateQueries({ queryKey: ['feed'] });
-    toast.success('Posted');
+    clearComposeDraft();
+    closeCompose();
   };
 
   return createPortal(
@@ -97,7 +110,16 @@ export function ComposeDialog({ open, onClose }: { open: boolean; onClose: () =>
                 <span className="text-sm font-semibold">Create post</span>
                 <span className="w-9" />
               </div>
-              <PostEditor variant="dialog" autoFocus onDirtyChange={setDirty} onPostCreated={onPosted} />
+              <PostEditor
+                variant="dialog"
+                autoFocus
+                initialDraft={composeDraft}
+                quotedPostId={composeDraft?.quotedPostId ?? null}
+                communityId={composeDraft?.communityId}
+                channelId={composeDraft?.channelId}
+                onDirtyChange={setDirty}
+                onPostCreated={onPosted}
+              />
             </motion.div>
           </motion.div>
         )}
@@ -105,7 +127,12 @@ export function ComposeDialog({ open, onClose }: { open: boolean; onClose: () =>
       <ConfirmModal
         isOpen={confirmDiscard}
         onClose={() => setConfirmDiscard(false)}
-        onConfirm={() => { setConfirmDiscard(false); setDirty(false); onClose(); }}
+        onConfirm={() => {
+          setConfirmDiscard(false);
+          setDirty(false);
+          discardComposeDraft();
+          closeCompose();
+        }}
         title="Discard post?"
         message="What you've written will be lost."
         confirmText="Discard"

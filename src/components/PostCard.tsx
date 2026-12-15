@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
-import { createPortal } from 'react-dom';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { doc, updateDoc, increment, setDoc, deleteDoc, collection, query, orderBy, onSnapshot, addDoc, getDoc, arrayUnion, serverTimestamp, where, startAfter, getDocs, limit, writeBatch } from 'firebase/firestore';
 import { useQuery } from '@tanstack/react-query';
@@ -22,6 +21,7 @@ import { useCurrentUser } from '../contexts/CurrentUserContext';
 import { useLiveStatus } from '../contexts/LiveStatusContext';
 import LivePeek from './live/LivePeek';
 import PostMedia from './post/PostMedia';
+import MediaLightbox from './post/MediaLightbox';
 import LinkPreview, { firstUrl } from './post/LinkPreview';
 import { buildSearchTokens, extractHashtags, mergeTags, normalizeTag } from '../features/search/tokens';
 import CommentThread from './post/CommentThread';
@@ -138,7 +138,7 @@ export default function PostCard({ post, onPostDeleted, isDetailView = false, co
     });
     return () => unsub();
   }, [post.communityId]);
-  const [selectedImage, setSelectedImage] = useState<string | null>(null);
+  const [selectedImage, setSelectedImage] = useState<FeedPostMedia | null>(null);
   const [mediaOverride, setMediaOverride] = useState<FeedPostMedia[] | null>(null);
   const impressionTracked = useRef(false);
   const displayMedia = (mediaOverride ?? livePost.media ?? post.media ?? []) as FeedPostMedia[];
@@ -701,42 +701,8 @@ export default function PostCard({ post, onPostDeleted, isDetailView = false, co
             ${compact ? 'px-3 py-2.5 sm:px-4 sm:py-3' : 'px-3.5 py-3.5 sm:px-5 sm:py-4'} z-10
             ${isHighlighted ? 'bg-primary/5 border-l-2 border-l-primary' : ''}`}
         >
-      {/* Image Modal - Rendered via Portal to escape stacking context */}
-      {createPortal(
-        <AnimatePresence>
-          {selectedImage && (
-            <motion.div 
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/95 backdrop-blur-md"
-              onClick={() => setSelectedImage(null)}
-            >
-              <motion.div 
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.9, opacity: 0 }}
-                className="relative max-w-[95vw] max-h-[95vh] flex items-center justify-center"
-                onClick={e => e.stopPropagation()}
-              >
-                <button 
-                  onClick={() => setSelectedImage(null)}
-                  className="absolute -top-12 right-0 p-2 text-white/50 hover:text-white transition-colors bg-black/50 border border-white/20 rounded-full"
-                >
-                  <X size={24} />
-                </button>
-                <img 
-                  src={selectedImage} 
-                  alt="Enlarged preview" 
-                  className="max-w-full max-h-[90vh] object-contain rounded-2xl shadow-2xl border border-white/10"
-                  referrerPolicy="no-referrer"
-                />
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>,
-        document.body
-      )}
+      {/* Image Modal - rendered through a portal at the end of the body. */}
+      <MediaLightbox item={selectedImage} onClose={() => setSelectedImage(null)} />
 
       <div className="flex items-start gap-3">
         <UserHoverCard userId={post.authorUid}>

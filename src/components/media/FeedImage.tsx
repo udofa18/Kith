@@ -97,6 +97,9 @@ export default function FeedImage({
         backgroundImage: placeholder ? `url("${placeholder}")` : undefined,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
+        // Blur-up: the placeholder shows through until the real pixels decode.
+        opacity: placeholder && !loaded ? 0 : 1,
+        transition: 'opacity 220ms ease-out',
       }}
       className={className}
     />

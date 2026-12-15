@@ -19,7 +19,7 @@ import type { FeedPostImage, FeedPostMedia } from '../../lib/media/types';
 export default function PostMedia({ media, active, onOpenImage, priority = false, canRetry = false, onRetryImage, embedded = false }: {
   media: FeedPostMedia[];
   active: boolean;
-  onOpenImage: (url: string) => void;
+  onOpenImage: (item: FeedPostMedia) => void;
   /** The first images above the fold load eagerly instead of lazily. */
   priority?: boolean;
   /** Only the post author can regenerate failed variants. */
@@ -86,7 +86,7 @@ export default function PostMedia({ media, active, onOpenImage, priority = false
           />
           {extra > 0 && i === shown.length - 1 && (
             <button
-              onClick={() => onOpenImage(item.url)}
+              onClick={() => onOpenImage(item)}
               className="absolute inset-0 bg-black/50 text-white text-2xl font-semibold flex items-center justify-center"
             >
               +{extra}
@@ -102,7 +102,7 @@ function Tile({ item, index, active, onOpenImage, priority, canRetry, onRetryIma
   item: FeedPostMedia;
   index: number;
   active: boolean;
-  onOpenImage: (url: string) => void;
+  onOpenImage: (item: FeedPostMedia) => void;
   priority: boolean;
   canRetry: boolean;
   onRetryImage?: (image: FeedPostImage) => void;
@@ -162,7 +162,7 @@ function Tile({ item, index, active, onOpenImage, priority, canRetry, onRetryIma
         alt={item.alt?.trim() || 'Post image'}
         priority={priority}
         onError={() => setBroken(true)}
-        onClick={() => onOpenImage(item.url)}
+        onClick={() => onOpenImage(item)}
         className={
           single
             ? 'block h-auto w-full cursor-zoom-in'

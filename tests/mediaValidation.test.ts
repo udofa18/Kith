@@ -19,7 +19,7 @@ const image = (name: string, size: number) => ({ name, type: 'image/jpeg', size 
 describe('feed media configuration', () => {
   it('publishes the required limits and variant plan', () => {
     expect(FEED_MEDIA_LIMITS.maxImagesPerPost).toBe(4);
-    expect(FEED_MEDIA_LIMITS.maxImageBytes).toBe(10 * 1024 * 1024);
+    expect(FEED_MEDIA_LIMITS.maxImageBytes).toBe(5 * 1024 * 1024);
     expect(FEED_MEDIA_LIMITS.maxTotalImageBytesPerPost).toBe(30 * 1024 * 1024);
     expect(FEED_MEDIA_LIMITS.maxDimension).toBe(12_000);
     expect(FEED_MEDIA_LIMITS.minDimension).toBe(32);
@@ -64,7 +64,11 @@ describe('feed media configuration', () => {
 describe('client-side feed image validation', () => {
   it('accepts the supported image declarations and rejects the rest', () => {
     expect(validateFeedImageFile(image('a.jpg', 1024))).toBeNull();
+    expect(validateFeedImageFile(image('huge.jpg', 5 * 1024 * 1024))).toBeNull();
     expect(validateFeedImageFile({ name: 'a.svg', type: 'image/svg+xml', size: 10 })).toContain(
+      'not a supported image',
+    );
+    expect(validateFeedImageFile({ name: 'a.avif', type: 'image/avif', size: 10 })).toContain(
       'not a supported image',
     );
     expect(validateFeedImageFile(image('huge.jpg', FEED_MEDIA_LIMITS.maxImageBytes + 1))).toContain(
@@ -73,12 +77,11 @@ describe('client-side feed image validation', () => {
     expect(validateFeedImageFile(image('empty.jpg', 0))).toContain('empty');
   });
 
-  it('enforces the image count and per-post total without dropping valid files', () => {
-    const files = [image('1.jpg', 8 * 1024 * 1024), image('2.jpg', 8 * 1024 * 1024), image('3.jpg', 8 * 1024 * 1024), image('4.jpg', 8 * 1024 * 1024), image('5.jpg', 1000)];
-    const batch = validateFeedImageBatch(files);
-    // The fourth 8 MB file would exceed 30 MB, but the small fifth file still fits.
-    expect(batch.accepted.map((file) => file.name)).toEqual(['1.jpg', '2.jpg', '3.jpg', '5.jpg']);
-    expect(batch.errors.join(' ')).toContain('larger than 30 MB');
+  it('enforces per-file size, image count and the per-post total without dropping valid files', () => {
+    // The new 5 MB per-file cap rejects larger images even when the post has room.
+    const tooBig = validateFeedImageBatch([image('big.jpg', 6 * 1024 * 1024)]);
+    expect(tooBig.accepted).toHaveLength(0);
+    expect(tooBig.errors.join(' ')).toContain('larger than 5 MB');
 
     const count = validateFeedImageBatch(Array.from({ length: 5 }, (_, i) => image(`${i}.jpg`, 1000)));
     expect(count.accepted).toHaveLength(4);
@@ -89,11 +92,11 @@ describe('client-side feed image validation', () => {
     expect(alreadyFull.errors.join(' ')).toContain('up to 4 images');
 
     // A later selection must share the budget with images already in the composer.
-    const nearLimit = validateFeedImageBatch([image('late.jpg', 6 * 1024 * 1024)], 2, 25 * 1024 * 1024);
+    const nearLimit = validateFeedImageBatch([image('late.jpg', 4 * 1024 * 1024)], 2, 27 * 1024 * 1024);
     expect(nearLimit.accepted).toHaveLength(0);
     expect(nearLimit.errors.join(' ')).toContain('larger than 30 MB');
 
-    const stillFits = validateFeedImageBatch([image('ok.jpg', 2 * 1024 * 1024)], 2, 25 * 1024 * 1024);
+    const stillFits = validateFeedImageBatch([image('ok.jpg', 2 * 1024 * 1024)], 2, 27 * 1024 * 1024);
     expect(stillFits.accepted.map((file) => file.name)).toEqual(['ok.jpg']);
   });
 

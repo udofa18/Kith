@@ -19,7 +19,7 @@ export const FEED_MEDIA_FOLDER = 'feed-media';
 export const FEED_MEDIA_LIMITS = {
   /** A post can show at most four images. Videos keep their existing behaviour. */
   maxImagesPerPost: 4,
-  maxImageBytes: 10 * 1024 * 1024,
+  maxImageBytes: 5 * 1024 * 1024,
   maxTotalImageBytesPerPost: 30 * 1024 * 1024,
   maxDimension: 12_000,
   minDimension: 32,
@@ -56,9 +56,8 @@ export const FEED_MEDIA_VARIANTS: readonly FeedVariantSpec[] = [
 export const FEED_MEDIA_ALLOWED_MIME = [
   'image/jpeg',
   'image/png',
-  'image/webp',
   'image/gif',
-  'image/avif',
+  'image/webp',
 ] as const;
 
 export type FeedMediaMime = (typeof FEED_MEDIA_ALLOWED_MIME)[number];
@@ -68,7 +67,6 @@ export const FEED_MEDIA_MIME_BY_FORMAT: Record<string, FeedMediaMime> = {
   png: 'image/png',
   webp: 'image/webp',
   gif: 'image/gif',
-  avif: 'image/avif',
 };
 
 export const FEED_MEDIA_FORMAT_BY_MIME: Record<FeedMediaMime, string> = {
@@ -76,7 +74,6 @@ export const FEED_MEDIA_FORMAT_BY_MIME: Record<FeedMediaMime, string> = {
   'image/png': 'png',
   'image/webp': 'webp',
   'image/gif': 'gif',
-  'image/avif': 'avif',
 };
 
 /** File extension used in the immutable original path for each accepted format. */
@@ -85,9 +82,9 @@ export const FEED_MEDIA_EXTENSION_BY_MIME: Record<FeedMediaMime, string> = {
   'image/png': 'png',
   'image/webp': 'webp',
   'image/gif': 'gif',
-  'image/avif': 'avif',
 };
 
+/** `avif` is kept so originals from before the format was dropped still validate. */
 export const FEED_MEDIA_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif'] as const;
 
 export function isAllowedFeedMime(value: string | null | undefined): value is FeedMediaMime {

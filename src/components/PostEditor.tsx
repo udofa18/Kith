@@ -1,8 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import axios from 'axios';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
-import { collection, addDoc, serverTimestamp, doc, updateDoc, increment, getDoc, getDocs, writeBatch, setDoc, onSnapshot, query, orderBy } from 'firebase/firestore';
-import { ref, uploadBytesResumable, getDownloadURL } from '../lib/storage';
+import { auth, db } from '../firebase';
+import { collection, doc, getDoc, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { motion, AnimatePresence } from 'motion/react';
 import { Code, Globe, Image as ImageIcon, Link as LinkIcon, Lock, Send, Sparkles, X, BarChart2, Film, Plus, Smile, Hash, Repeat, TrendingUp, MessageCircleQuestion, PenLine, AtSign, Loader2, Check, ChevronDown } from 'lucide-react';
 import { toast } from 'react-hot-toast';
@@ -11,32 +9,26 @@ import { atomDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import { suggestHashtags, detectLanguage } from '../services/geminiService';
 import EmojiPicker, { Theme } from 'emoji-picker-react';
 
-import { updateDailyStats } from '../lib/stats';
-import { createNotification } from '../lib/notifications';
 import { useCurrentUser } from '../contexts/CurrentUserContext';
-import { advanceStreak, recordShipLog } from '../features/shiplog/streak';
-import { buildSearchTokens, extractHashtags, mergeTags, normalizeTag } from '../features/search/tokens';
 import { searchPeople, type PersonResult } from '../features/search/api';
 import { postCharLimit } from '../lib/postLimits';
 import Avatar from './ui/Avatar';
 import VerifiedBadge from './VerifiedBadge';
 import RichComposer, { type RichComposerHandle } from './ui/RichComposer';
 import QuotedPost from './post/QuotedPost';
-import { uploadFeedImage, attachFeedMediaToPost, readImageDimensions } from '../lib/media/client';
+import { readImageDimensions } from '../lib/media/client';
 import { validateFeedImageBatch, validateFeedImageDimensions } from '../lib/media/validate';
+import { usePostQueue } from '../features/compose/PostQueueContext';
+import PostQueueStrip from '../features/compose/PostQueueStrip';
+import type { DraftMedia, PostDraft, PostKind } from '../features/compose/types';
 
-export type PostKind = 'post' | 'shiplog' | 'feedback';
+export type { PostKind } from '../features/compose/types';
 
-type LocalMediaStatus = 'idle' | 'uploading' | 'processing' | 'ready' | 'failed';
-
-interface LocalMedia {
+type LocalMedia = {
   file: File;
   preview: string;
   type: 'image' | 'video';
-  status?: LocalMediaStatus;
-  progress?: number;
-  error?: string;
-}
+};
 
 const KINDS: { id: PostKind; label: string; icon: typeof PenLine; placeholder: string }[] = [
   { id: 'post', label: 'Post', icon: PenLine, placeholder: "What's on your mind?" },
@@ -50,13 +42,15 @@ const AUDIENCES = [
   { value: 'followers' as const, label: 'Followers', hint: 'Only people who follow you', icon: Lock },
 ];
 
-export default function PostEditor({ onPostCreated, communityId, channelId, quotedPostId, onCancelQuote, initialKind, variant = 'inline', autoFocus = false, onDirtyChange }: {
+export default function PostEditor({ onPostCreated, communityId, channelId, quotedPostId, onCancelQuote, initialKind, initialDraft, variant = 'inline', autoFocus = false, onDirtyChange }: {
   onPostCreated?: () => void,
   communityId?: string,
   channelId?: string,
   quotedPostId?: string | null,
   onCancelQuote?: () => void,
   initialKind?: PostKind,
+  /** A failed draft reopened for editing; its post id and finished uploads are reused. */
+  initialDraft?: PostDraft | null,
   /** 'dialog' drops the feed row chrome (border, hover) for use inside ComposeDialog. */
   variant?: 'inline' | 'dialog',
   autoFocus?: boolean,
@@ -64,6 +58,7 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
   onDirtyChange?: (dirty: boolean) => void,
 }) {
   const currentUserProfile = useCurrentUser();
+  const { enqueue } = usePostQueue();
   // Premium members will get a larger allowance once that flag ships on profiles.
   const charLimit = postCharLimit(!!currentUserProfile?.isPremium);
   // Progress updates and feedback requests are feed features; community channels only post plain messages.
@@ -87,7 +82,6 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
   const [language, setLanguage] = useState('javascript');
   const [showCode, setShowCode] = useState(false);
   const [hashtags, setHashtags] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
   const [suggesting, setSuggesting] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const emojiPickerRef = useRef<HTMLDivElement>(null);
@@ -118,6 +112,8 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
   const [mediaFiles, setMediaFiles] = useState<LocalMedia[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaPreviewsRef = useRef<string[]>([]);
+  /** The failed job this composer was opened from, if any. */
+  const restoredDraftRef = useRef<PostDraft | null>(null);
 
   useEffect(() => {
     mediaPreviewsRef.current = mediaFiles.map((media) => media.preview);
@@ -210,7 +206,6 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
       file,
       preview: URL.createObjectURL(file),
       type: file.type.startsWith('video/') ? 'video' as const : 'image' as const,
-      status: 'idle' as const,
     }));
     setMediaFiles((prev) => [...prev, ...newMedia]);
 
@@ -230,12 +225,6 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
         URL.revokeObjectURL(media.preview);
       }
     }
-  };
-
-  const updateMedia = (preview: string, patch: Partial<LocalMedia>) => {
-    setMediaFiles((prev) =>
-      prev.map((media) => (media.preview === preview ? { ...media, ...patch } : media)),
-    );
   };
 
   const removeMedia = (index: number) => {
@@ -264,282 +253,72 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
     }
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = () => {
     if (!auth.currentUser || (!content.trim() && mediaFiles.length === 0 && !pollQuestion)) return;
     if (charCount > charLimit) {
       toast.error(`Posts can be up to ${charLimit} characters.`);
       return;
     }
-    setLoading(true);
-    try {
-      // Get user profile for the post metadata
-      const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
-      const userData = userDoc.exists() ? userDoc.data() : null;
-      const userXp = userData?.xp || 0;
-      const username = userData?.username || auth.currentUser.email?.split('@')[0] || 'user';
-      const displayName = userData?.displayName || auth.currentUser.displayName || 'Anonymous';
 
-      // Upload media. Images go through validation + variant generation; videos keep the
-      // existing upload path. A failed original upload aborts publishing and keeps the draft.
-      const uploadedMedia: any[] = [];
-      const processedMediaIds: string[] = [];
-      let currentPreview: string | null = null;
-      try {
-        for (const media of mediaFiles) {
-          currentPreview = media.preview;
-          if (media.type === 'video') {
-            const storageRef = ref(null, `posts/${auth.currentUser.uid}/${Date.now()}_${media.file.name}`);
-            const uploadTask = await uploadBytesResumable(storageRef, media.file);
-            const url = await getDownloadURL(uploadTask.ref);
-            uploadedMedia.push({ type: 'video', url });
-            continue;
-          }
+    const source = restoredDraftRef.current;
+    // A draft reopened from another surface keeps its original target.
+    const targetCommunityId = source?.communityId ?? communityId;
+    const targetChannelId = source?.channelId ?? channelId;
+    const targetQuotedPostId = quotedPostId ?? source?.quotedPostId ?? null;
+    const poll = showPoll && pollQuestion.trim() && pollOptions.every((option) => option.trim())
+      ? { question: pollQuestion.trim(), options: [...pollOptions] }
+      : null;
 
-          updateMedia(media.preview, { status: 'uploading', progress: 0, error: undefined });
-          const result = await uploadFeedImage(media.file, {
-            onProgress: (progress) => updateMedia(media.preview, { progress }),
-            onStage: (stage) =>
-              updateMedia(media.preview, {
-                status: stage === 'uploading' ? 'uploading' : 'processing',
-              }),
-          });
-          uploadedMedia.push(result.postMedia);
-          if (result.media?.id) processedMediaIds.push(result.media.id);
-          updateMedia(media.preview, {
-            status: result.processed ? 'ready' : 'failed',
-            progress: 100,
-            error: result.postMedia.error || undefined,
-          });
-          if (!result.processed) {
-            toast.error('Photo added, but optimization failed. You can retry it from the post.');
-          }
-        }
-      } catch (uploadError) {
-        const message =
-          uploadError instanceof Error ? uploadError.message : 'Media upload failed. Try again.';
-        if (currentPreview) updateMedia(currentPreview, { status: 'failed', error: message });
-        toast.error(message);
-        setLoading(false);
-        return;
-      }
+    // The queue gets its own preview URLs; the composer's copies are released below.
+    const queueMedia: DraftMedia[] = mediaFiles.map((media) => ({
+      id: crypto.randomUUID(),
+      file: media.file,
+      preview: URL.createObjectURL(media.file),
+      type: media.type,
+    }));
 
-      // Tags typed in the text count too, not just the suggested ones.
-      const allTags = mergeTags(hashtags, extractHashtags(plainContent));
-      // Only notify people whose @mention is still in the final text.
-      const typedHandles = new Set(
-        (plainContent.match(/(^|[\s(])@([\w.-]+)/g) || []).map(handle => handle.replace(/^[\s(]*@/, '').toLowerCase())
-      );
-      const mentionedUsers = taggedUsers.filter(
-        (person) => person.username && typedHandles.has(person.username.toLowerCase())
-      );
-      const postData: any = {
-        authorUid: auth.currentUser.uid,
-        authorName: displayName,
-        authorUsername: username,
-        authorPhoto: auth.currentUser.photoURL,
-        authorXp: userXp,
-        content: content,
-        codeSnippet: code,
-        language,
-        hashtags: allTags,
-        searchTokens: buildSearchTokens([plainContent, project, displayName, username, ...allTags.map(t => `#${normalizeTag(t)}`)]),
-        media: uploadedMedia,
-        likesCount: 0,
-        commentsCount: 0,
-        repostsCount: 0,
-        xpValue: 10,
-        communityId: communityId || null,
-        channelId: channelId || null,
-        visibility: communityId ? 'community' : visibility,
-        createdAt: serverTimestamp(),
-        type: quotedPostId ? 'quote' : (showPoll ? 'poll' : 'post'),
-        originalPostId: quotedPostId || null
-      };
+    const draft: PostDraft = {
+      // Reusing the id on an edited draft makes retries idempotent.
+      postId: source?.postId ?? crypto.randomUUID(),
+      content,
+      plainContent,
+      code,
+      language,
+      hashtags: [...hashtags],
+      project,
+      kind: targetCommunityId ? 'post' : (canChooseKind ? kind : 'post'),
+      visibility,
+      poll,
+      media: queueMedia,
+      quotedPostId: targetQuotedPostId,
+      quotedPost: quotedPost ?? source?.quotedPost ?? null,
+      taggedUsers: [...taggedUsers],
+      communityId: targetCommunityId,
+      channelId: targetChannelId,
+      uploads: source?.uploads,
+    };
 
-      const postKind = canChooseKind ? kind : 'post';
-      if (postKind !== 'post') postData.kind = postKind;
-      if (postKind === 'shiplog') {
-        postData.shipDay = advanceStreak(currentUserProfile?.streak).current;
-        if (project.trim()) postData.project = project.trim().slice(0, 80);
-      }
+    enqueue(draft);
 
-      if (showPoll && pollQuestion && pollOptions.every(o => o.trim())) {
-        postData.poll = {
-          question: pollQuestion,
-          options: pollOptions.map(text => ({ text, votes: 0 })),
-          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(), // 7 days
-          voters: []
-        };
-      }
-
-      try {
-        const postRef = await addDoc(collection(db, 'posts'), postData);
-
-        // Link the processing rows to the post. Firestore's media array is still the
-        // attachment relationship used by the feed; this is best-effort metadata.
-        if (processedMediaIds.length > 0) {
-          attachFeedMediaToPost(postRef.id, processedMediaIds).catch((error) => {
-            console.warn('[media] could not attach media rows to post:', error);
-          });
-        }
-        
-        // Notify subscribers
-        if (auth.currentUser) {
-          const subscribersSnap = await getDocs(collection(db, 'users', auth.currentUser.uid, 'subscribers'));
-          subscribersSnap.docs.forEach(subDoc => {
-            createNotification({
-              recipientId: subDoc.id,
-              senderId: auth.currentUser!.uid,
-              senderName: displayName,
-              senderPhoto: auth.currentUser!.photoURL || '',
-              type: quotedPostId ? 'quote' : 'new_post',
-              content: quotedPostId ? `quoted a post` : `shared a new post`,
-              relatedId: postRef.id
-            }).catch(console.error);
-          });
-        }
-
-        // Notify quoted author
-        if (quotedPostId && quotedPost && quotedPost.authorUid !== auth.currentUser.uid) {
-           await createNotification({
-              recipientId: quotedPost.authorUid,
-              senderId: auth.currentUser.uid,
-              senderName: displayName,
-              senderPhoto: auth.currentUser.photoURL || '',
-              type: 'quote',
-              content: `quoted your post`,
-              relatedId: postRef.id
-            });
-        }
-
-        // Let people tagged in the post know they were mentioned.
-        await Promise.all(mentionedUsers.map(person => createNotification({
-          recipientId: person.id,
-          senderId: auth.currentUser!.uid,
-          senderName: displayName,
-          senderUsername: username,
-          senderPhoto: auth.currentUser!.photoURL || '',
-          type: 'mention',
-          content: 'mentioned you in a post',
-          relatedId: postRef.id,
-          communityId
-        }).catch(console.error)));
-
-        // Update trending hashtags tracker
-        if (allTags.length > 0) {
-          try {
-            const batch = writeBatch(db);
-            allTags.forEach(tag => {
-              const tagId = tag.toLowerCase().replace('#', '').trim();
-              if (tagId) {
-                const tagRef = doc(db, 'hashtags', tagId);
-                batch.set(tagRef, {
-                  name: tag.toLowerCase(),
-                  count: increment(1),
-                  lastUsed: serverTimestamp()
-                }, { merge: true });
-              }
-            });
-            await batch.commit();
-          } catch (err) {
-            console.error("Error updating hashtag trends:", err);
-          }
-        }
-        
-        // If it's a community post, increment counters and send notifications
-        if (communityId && channelId) {
-          const batch = writeBatch(db);
-          const communityRef = doc(db, 'communities', communityId);
-          const channelRef = doc(db, 'communities', communityId, 'channels', channelId);
-          const senderStatsRef = doc(db, 'communities', communityId, 'members', auth.currentUser.uid, 'channelStats', channelId);
-          const senderId = auth.currentUser.uid;
-
-          batch.update(communityRef, { 'stats.messagesCount': increment(1), 'stats.totalXp': increment(2) });
-          batch.update(channelRef, { messageCount: increment(1) });
-          batch.set(senderStatsRef, { lastReadCount: increment(1) }, { merge: true });
-          
-          // Also increment member's community-specific XP
-          const memberRef = doc(db, 'communities', communityId, 'members', senderId);
-          batch.update(memberRef, { xp: increment(2) });
-
-          // Send notifications
-          let membersSnap;
-          try {
-            membersSnap = await getDocs(collection(db, 'communities', communityId, 'members'));
-          } catch (error) {
-            handleFirestoreError(error, OperationType.GET, `communities/${communityId}/members`);
-            return; // Stop if we can't get members
-          }
-          
-          membersSnap.docs.forEach(memberDoc => {
-            if (memberDoc.id !== senderId) {
-              const notifRef = doc(collection(db, 'notifications'));
-              batch.set(notifRef, {
-                recipientId: memberDoc.id,
-                senderId: senderId,
-                senderName: auth.currentUser?.displayName || 'Anonymous',
-                senderPhoto: auth.currentUser?.photoURL,
-                type: 'community_post',
-                content: `posted in community feed`,
-                relatedId: communityId,
-                channelId: channelId,
-                read: false,
-                createdAt: serverTimestamp()
-              });
-            }
-          });
-          
-          await batch.commit();
-          
-          // Update daily stats
-          updateDailyStats(communityId, 'newPost').catch(console.error);
-          updateDailyStats(communityId, 'xpAwarded', 2).catch(console.error);
-        }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, 'posts');
-      }
-      
-      try {
-        const userRef = doc(db, 'users', auth.currentUser.uid);
-        await updateDoc(userRef, {
-          xp: increment(2)
-        });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `users/${auth.currentUser.uid}`);
-      }
-
-      if (postData.kind === 'shiplog') {
-        try {
-          const streak = await recordShipLog(auth.currentUser.uid, currentUserProfile?.streak);
-          toast.success(streak.current > 1 ? `Day ${streak.current} streak. Keep it going!` : 'Progress shared. Day 1 of your streak!');
-        } catch (error) {
-          console.error('Failed to update streak:', error);
-        }
-      }
-
-      // Reset
-      setContent('');
-      setPlainContent('');
-      setCharCount(0);
-      setCode('');
-      setHashtags([]);
-      setShowCode(false);
-      mediaFiles.forEach((media) => URL.revokeObjectURL(media.preview));
-      setMediaFiles([]);
-      setShowPoll(false);
-      setPollQuestion('');
-      setPollOptions(['', '']);
-      setKind('post');
-      setProject('');
-      setOpenPostMenu(null);
-      setTaggedUsers([]);
-      setMention(null);
-      if (onPostCreated) onPostCreated();
-    } catch (error) {
-      console.error("Error creating post:", error);
-    } finally {
-      setLoading(false);
-    }
+    // Reset immediately: uploading and publishing continue in the background.
+    mediaFiles.forEach((media) => URL.revokeObjectURL(media.preview));
+    setContent('');
+    setPlainContent('');
+    setCharCount(0);
+    setCode('');
+    setHashtags([]);
+    setShowCode(false);
+    setMediaFiles([]);
+    setShowPoll(false);
+    setPollQuestion('');
+    setPollOptions(['', '']);
+    setKind('post');
+    setProject('');
+    setOpenPostMenu(null);
+    setTaggedUsers([]);
+    setMention(null);
+    restoredDraftRef.current = null;
+    if (onPostCreated) onPostCreated();
   };
 
   const dirty = !!content.trim() || !!code.trim() || mediaFiles.length > 0 || !!pollQuestion.trim() || !!project.trim();
@@ -552,6 +331,39 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
   const [searchingPeople, setSearchingPeople] = useState(false);
   /** People picked from the tag menu, used to notify them after posting. */
   const [taggedUsers, setTaggedUsers] = useState<PersonResult[]>([]);
+
+  // A draft reopened after a failed post. Its post id and upload cache live on the draft,
+  // so submitting again updates the same document instead of creating a duplicate.
+  useEffect(() => {
+    if (!initialDraft) return;
+    restoredDraftRef.current = initialDraft;
+
+    setContent(initialDraft.content);
+    setPlainContent(initialDraft.plainContent);
+    setCharCount(initialDraft.plainContent.length);
+    setCode(initialDraft.code);
+    setLanguage(initialDraft.language);
+    setShowCode(!!initialDraft.code);
+    setHashtags(initialDraft.hashtags);
+    setProject(initialDraft.project);
+    setKind(initialDraft.kind);
+    setVisibility(initialDraft.visibility);
+    setShowPoll(!!initialDraft.poll);
+    setPollQuestion(initialDraft.poll?.question ?? '');
+    setPollOptions(initialDraft.poll?.options?.length ? initialDraft.poll.options : ['', '']);
+    setTaggedUsers(initialDraft.taggedUsers ?? []);
+    setOpenPostMenu(null);
+    setMention(null);
+
+    setMediaFiles((previous) => {
+      previous.forEach((media) => URL.revokeObjectURL(media.preview));
+      return initialDraft.media.map((media) => ({
+        file: media.file,
+        preview: URL.createObjectURL(media.file),
+        type: media.type,
+      }));
+    });
+  }, [initialDraft]);
 
   useEffect(() => {
     if (!communityId) return;
@@ -644,6 +456,7 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
       className={`relative transition-colors ${variant === 'dialog' ? 'px-4 pt-2 pb-3' : `px-5 py-4 border-b border-black/10 dark:border-white/10 ${isFocused ? 'bg-black/[0.02] dark:bg-white/[0.02]' : ''}`} ${showEmojiPicker ? 'z-50' : 'z-10'}`}
       onFocus={() => setIsFocused(true)}
     >
+      <PostQueueStrip />
       <div className="flex gap-3">
         <div className="w-10 h-10 rounded-full overflow-hidden flex-shrink-0 bg-black/5 dark:bg-white/10">
           <img 
@@ -781,23 +594,10 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
                   ) : (
                     <video src={media.preview} className="w-full h-full object-cover" />
                   )}
-                  {(media.status === 'uploading' || media.status === 'processing') && (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-black/60 text-white">
-                      <Loader2 size={16} className="animate-spin" />
-                      <span className="text-[10px] font-medium">
-                        {media.status === 'uploading' ? `Uploading ${media.progress ?? 0}%` : 'Optimizing…'}
-                      </span>
-                    </div>
-                  )}
-                  {media.status === 'failed' && (
-                    <span className="absolute bottom-1 left-1 rounded bg-red-500/90 px-1.5 py-0.5 text-[9px] font-semibold text-white">
-                      Couldn't optimize
-                    </span>
-                  )}
                   <button 
                     onClick={() => removeMedia(i)}
-                    disabled={loading}
-                    className="absolute top-2 right-2 p-1 bg-black/60 rounded-lg border border-white/20 text-white hover:bg-black disabled:opacity-40"
+                    aria-label="Remove attachment"
+                    className="absolute top-2 right-2 p-1 bg-black/60 rounded-lg border border-white/20 text-white hover:bg-black"
                   >
                     <X size={14} />
                   </button>
@@ -1074,7 +874,7 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
                 ref={fileInputRef}
                 onChange={handleFileSelect}
                 multiple
-                accept="image/*,video/*"
+                accept="image/jpeg,image/png,image/gif,image/webp,video/*"
                 className="hidden"
               />
             </div>
@@ -1095,10 +895,10 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
               )}
               <button
                 onClick={handleSubmit}
-                disabled={loading || (!content.trim() && mediaFiles.length === 0 && !pollQuestion)}
+                disabled={!content.trim() && mediaFiles.length === 0 && !pollQuestion}
                 className="px-5 py-2 bg-primary hover:bg-primary/90 text-white rounded-full font-semibold text-sm flex items-center gap-2 disabled:opacity-40 transition-colors"
               >
-                {loading ? 'Posting…' : kind === 'shiplog' && canChooseKind ? 'Share' : kind === 'feedback' && canChooseKind ? 'Ask' : 'Post'} <Send size={14} />
+                {kind === 'shiplog' && canChooseKind ? 'Share' : kind === 'feedback' && canChooseKind ? 'Ask' : 'Post'} <Send size={14} />
               </button>
             </div>
           </div>

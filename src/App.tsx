@@ -70,6 +70,8 @@ import PublicShell from './components/public/PublicShell';
 
 import { LiveSessionProvider, useLiveSession } from './contexts/LiveSessionContext';
 import { CurrentUserProvider } from './contexts/CurrentUserContext';
+import { PostQueueProvider } from './features/compose/PostQueueContext';
+import PostQueueToast from './features/compose/PostQueueToast';
 import { LiveStatusProvider } from './contexts/LiveStatusContext';
 import FloatingLiveSession from './components/live/FloatingLiveSession';
 import LiveSessionModalHost from './components/live/LiveSessionModalHost';
@@ -413,10 +415,13 @@ export default function App() {
         <VoiceProvider>
           <CallProvider>
             <CurrentUserProvider user={user}>
-              <LiveStatusProvider>
-                <AppContent user={user} onboardingRequired={onboardingRequired} />
-                <CallInterface />
-              </LiveStatusProvider>
+              <PostQueueProvider>
+                <LiveStatusProvider>
+                  <AppContent user={user} onboardingRequired={onboardingRequired} />
+                  <CallInterface />
+                  <PostQueueToast />
+                </LiveStatusProvider>
+              </PostQueueProvider>
             </CurrentUserProvider>
           </CallProvider>
           <Toaster 

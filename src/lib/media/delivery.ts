@@ -190,6 +190,19 @@ export function nearestFeedVariantUrl(
   return variant ? feedMediaVariantUrl(variant.path) : null;
 }
 
+/**
+ * Best pre-generated source for a full-screen view.
+ *
+ * Full-resolution originals are often several megabytes; the largest variant is sharp on
+ * any screen and already cached from the feed, so the lightbox opens instantly instead of
+ * re-downloading the original.
+ */
+export function largestFeedVariantUrl(image: FeedImageLike | null | undefined): string | null {
+  const ordered = orderedFeedVariants(image?.variants);
+  const largest = ordered[ordered.length - 1];
+  return largest ? feedMediaVariantUrl(largest.path) : null;
+}
+
 /** Exposes the variant spec so UI code can label or debug delivery decisions. */
 export function feedVariantSpec(name: FeedVariantName): FeedVariantSpec | null {
   return SPEC_BY_NAME.get(name) ?? null;

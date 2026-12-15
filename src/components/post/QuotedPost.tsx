@@ -1,6 +1,7 @@
 import { format, isSameYear } from 'date-fns';
 import VerifiedBadge from '../VerifiedBadge';
 import PostMedia from './PostMedia';
+import { largestFeedVariantUrl } from '../../lib/media/delivery';
 import type { FeedPostMedia } from '../../lib/media/types';
 
 /** The subset of a post needed to render a quoted preview. */
@@ -57,12 +58,12 @@ export default function QuotedPost({
   const fallbackPhoto = `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(post.authorUid || name)}`;
   const date = quotedDate(post.createdAt);
 
-  const openMedia = (url: string) => {
+  const openMedia = (item: FeedPostMedia) => {
     if (onOpenPost) {
       onOpenPost();
       return;
     }
-    window.open(url, '_blank', 'noopener,noreferrer');
+    window.open(largestFeedVariantUrl(item) ?? item.url, '_blank', 'noopener,noreferrer');
   };
 
   return (

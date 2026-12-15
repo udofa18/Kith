@@ -26,7 +26,7 @@ export function feedImageExtension(type: string): string | null {
 /** Validates the declaration only; the server decodes the actual bytes as well. */
 export function validateFeedImageFile(file: FeedImageFileMeta): string | null {
   if (!isAllowedFeedMime(file.type)) {
-    return `${file.name || 'This file'} is not a supported image. Use JPEG, PNG, WebP, GIF or AVIF.`;
+    return `${file.name || 'This file'} is not a supported image. Use JPEG, PNG, GIF or WebP.`;
   }
   if (file.size <= 0) return `${file.name || 'This image'} is empty.`;
   if (file.size > FEED_MEDIA_LIMITS.maxImageBytes) {

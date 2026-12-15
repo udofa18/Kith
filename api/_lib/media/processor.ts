@@ -20,6 +20,9 @@ import {
   type FeedVariantSpec,
 } from '../../../src/lib/media/config.js';
 
+/** Whole-megabyte label for user-facing size errors. */
+const MAX_IMAGE_MB = Math.round(FEED_MEDIA_LIMITS.maxImageBytes / (1024 * 1024));
+
 export type MediaErrorCode =
   | 'file_too_large'
   | 'invalid_image'
@@ -89,12 +92,12 @@ export async function inspectFeedImage(
 ): Promise<FeedImageInfo> {
   if (buffer.length === 0) throw new MediaError('empty_file', 'That image is empty.');
   if (buffer.length > FEED_MEDIA_LIMITS.maxImageBytes) {
-    throw new MediaError('file_too_large', 'That image is larger than 10 MB.', 413);
+    throw new MediaError('file_too_large', `That image is larger than ${MAX_IMAGE_MB} MB.`, 413);
   }
   if (declaredMime && !isAllowedFeedMime(declaredMime)) {
     throw new MediaError(
       'unsupported_format',
-      'Unsupported image type. Use JPEG, PNG, WebP, GIF or AVIF.',
+      'Unsupported image type. Use JPEG, PNG, GIF or WebP.',
     );
   }
 
@@ -111,7 +114,7 @@ export async function inspectFeedImage(
   if (!format || !mimeType) {
     throw new MediaError(
       'unsupported_format',
-      'Unsupported image type. Use JPEG, PNG, WebP, GIF or AVIF.',
+      'Unsupported image type. Use JPEG, PNG, GIF or WebP.',
     );
   }
 
