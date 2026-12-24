@@ -596,9 +596,9 @@ export default function AppSidebar({ user }: { user: any }) {
           }`}
         >
           <Link
-            to="/"
+            to="/feed"
             className="group flex min-w-0 items-center gap-2.5 rounded-2xl p-1 transition-colors hover:bg-[var(--sb-row-hover)]"
-            aria-label="Kith home"
+            aria-label="Kith feed"
           >
             <span className="grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-[13px] bg-[#f7f2e8]">
               <KithLogo size={32} />
