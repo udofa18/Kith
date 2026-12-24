@@ -8,6 +8,7 @@ import { formatDistanceToNowStrict } from 'date-fns';
 import { CommunityChannel } from '../types/community';
 import { auth, db } from '../firebase';
 import LiveStreamRoom from './live/LiveStreamRoom';
+import HostTag from './live/HostTag';
 import { LoadingBot } from './loading/LoadingBot';
 import Avatar from './ui/Avatar';
 
@@ -211,8 +212,12 @@ export default function LiveStreamView({ communityId, channel, currentUserProfil
             </span>
             <Avatar src={stream.hostPhoto} seed={stream.hostId} size={64} />
             <h2 className="mt-3 text-xl font-bold">{stream.title}</h2>
-            <p className="text-sm text-foreground/65">
-              {stream.hostName || 'Host'} · started {stream.startTime ? formatDistanceToNowStrict(new Date(toMillis(stream.startTime)), { addSuffix: true }) : 'just now'}
+            <p className="flex items-center justify-center gap-1.5 text-sm text-foreground/65">
+              <span className="truncate">{stream.hostName || 'Your host'}</span>
+              <HostTag tone="primary" />
+              <span className="shrink-0">
+                · started {stream.startTime ? formatDistanceToNowStrict(new Date(toMillis(stream.startTime)), { addSuffix: true }) : 'just now'}
+              </span>
             </p>
             {stream.description && <p className="mt-2 text-sm text-foreground/60 line-clamp-2 max-w-sm">{stream.description}</p>}
           </div>

@@ -16,6 +16,7 @@ import { useLiveSession } from '../../contexts/LiveSessionContext';
 import { liveExitHref, liveRoomPath } from '../../lib/eventLinks';
 import type { LiveSessionModalRequest } from '../../lib/liveSessionModal';
 import { LoadingBot } from '../loading/LoadingBot';
+import HostTag from './HostTag';
 
 /**
  * The in-app live invite.
@@ -191,12 +192,13 @@ export default function LiveInviteModal({
                       referrerPolicy="no-referrer"
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-[12px] font-semibold">
-                        {data.host.name}
-                        <span className="font-normal text-white/40"> invited you</span>
+                      <p className="flex items-center gap-1.5 text-[12px] font-semibold">
+                        <span className="truncate">{data.host.name}</span>
+                        <HostTag />
+                        <span className="shrink-0 font-normal text-white/40">invited you</span>
                       </p>
                       <p className="truncate text-[10px] text-white/35">
-                        Host{data.host.username ? ` · @${data.host.username}` : ''}
+                        {data.host.username ? `@${data.host.username}` : 'Hosting this session'}
                       </p>
                     </div>
                   </>

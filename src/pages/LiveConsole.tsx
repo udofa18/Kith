@@ -22,6 +22,9 @@ import Avatar from '../components/ui/Avatar';
 import ConfirmModal from '../components/ConfirmModal';
 import LiveChat from '../components/live/LiveChat';
 import LiveQA from '../components/live/LiveQA';
+import HostTag from '../components/live/HostTag';
+import UnreadBadge from '../components/live/UnreadBadge';
+import { useLiveChatUnread } from '../hooks/useLiveChatUnread';
 import { useLiveSession } from '../contexts/LiveSessionContext';
 import { useLiveSessionInfo } from '../hooks/useLiveSessionInfo';
 import { liveExitHref, liveRoomPath } from '../lib/eventLinks';
@@ -60,6 +63,7 @@ export default function LiveConsole() {
   const [eventLoaded, setEventLoaded] = useState(false);
   const [attendees, setAttendees] = useState<Attendee[]>([]);
   const [tab, setTab] = useState<'chat' | 'qa'>('chat');
+  const commentUnread = useLiveChatUnread(eventId, tab === 'chat');
   const [now, setNow] = useState(() => Date.now());
   const [extending, setExtending] = useState(false);
   const [showEndConfirm, setShowEndConfirm] = useState(false);
@@ -248,26 +252,37 @@ export default function LiveConsole() {
                   room is open.
                 </p>
               ) : (
-                activeAttendees.map((person) => (
-                  <div
-                    key={person.uid}
-                    className="flex items-center gap-2.5 rounded-xl px-2 py-2 transition-colors hover:bg-white/[0.04]"
-                  >
-                    <Avatar src={person.photo} seed={person.uid} size={32} />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[12px] font-semibold text-white/85">
-                        {person.name || 'Member'}
-                      </p>
-                      <p className="mt-0.5 flex items-center gap-1 text-[10px] text-white/35">
-                        {person.role === 'host' ? (
-                          <><Shield size={9} /> Host</>
-                        ) : (
-                          <><MicOff size={9} /> Attendee</>
-                        )}
-                      </p>
+                activeAttendees.map((person) => {
+                  const isHost = person.role === 'host';
+                  const primaryHostId = event?.hostId || info?.event.hostId;
+                  const isPrimaryHost = isHost && (!primaryHostId || person.uid === primaryHostId);
+                  return (
+                    <div
+                      key={person.uid}
+                      className="flex items-center gap-2.5 rounded-xl px-2 py-2 transition-colors hover:bg-white/[0.04]"
+                    >
+                      <Avatar src={person.photo} seed={person.uid} size={32} />
+                      <div className="min-w-0 flex-1">
+                        <p className="flex items-center gap-1.5 text-[12px] font-semibold text-white/85">
+                          <span className="truncate">{person.name || 'Member'}</span>
+                          {isHost && (
+                            <HostTag
+                              tone={isPrimaryHost ? 'amber' : 'primary'}
+                              label={isPrimaryHost ? 'Host' : 'Co-host'}
+                            />
+                          )}
+                        </p>
+                        <p className="mt-0.5 flex items-center gap-1 text-[10px] text-white/35">
+                          {isHost ? (
+                            <><Shield size={9} /> {isPrimaryHost ? 'Hosting' : 'Co-hosting'}</>
+                          ) : (
+                            <><MicOff size={9} /> Attendee</>
+                          )}
+                        </p>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
             <p className="border-t border-white/[0.07] px-4 py-2.5 text-[9px] leading-relaxed text-white/25">
@@ -297,6 +312,7 @@ export default function LiveConsole() {
                 >
                   {entry.icon}
                   {entry.label}
+                  {entry.id === 'chat' && <UnreadBadge count={commentUnread} />}
                   {active && <span className="absolute inset-x-4 bottom-0 h-0.5 rounded-full bg-primary" />}
                 </button>
               );

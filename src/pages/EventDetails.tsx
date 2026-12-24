@@ -37,6 +37,7 @@ import { toast } from 'react-hot-toast';
 import { formatDate } from '../lib/utils';
 import { isEnded, isLive, isPromoted, isSessionEnded } from '../lib/eventRanking';
 import UserHoverCard from '../components/UserHoverCard';
+import HostTag from '../components/live/HostTag';
 import CreateEventModal from '../components/CreateEventModal';
 import { updateEventStatus } from '../lib/eventUtils';
 import ConfirmModal from '../components/ConfirmModal';
@@ -466,8 +467,11 @@ export default function EventDetails() {
               <Link to={`/feed?community=${community.id}`} className="group flex items-center gap-3">
                 <Avatar src={community.image} seed={community.id} size={40} square />
                 <span>
-                  <span className="block text-[13px] font-semibold transition-colors group-hover:text-primary">{community.name}</span>
-                  <span className="block text-[11px] text-faint">Community host</span>
+                  <span className="flex items-center gap-1.5 text-[13px] font-semibold transition-colors group-hover:text-primary">
+                    <span className="truncate">{community.name}</span>
+                    <HostTag tone="primary" />
+                  </span>
+                  <span className="block text-[11px] text-faint">Community</span>
                 </span>
               </Link>
             ) : host ? (
@@ -475,8 +479,13 @@ export default function EventDetails() {
                 <span className="flex items-center gap-3">
                   <Avatar src={host.profileImage} seed={host.id} size={40} />
                   <span>
-                    <span className="block text-[13px] font-semibold">{host.displayName || host.username || 'Host'}</span>
-                    <span className="block text-[11px] text-faint">Hosted by {host.username ? `@${host.username}` : 'the creator'}</span>
+                    <span className="flex items-center gap-1.5 text-[13px] font-semibold">
+                      <span className="truncate">{host.displayName || host.username || 'Host'}</span>
+                      <HostTag tone="primary" />
+                    </span>
+                    <span className="block text-[11px] text-faint">
+                      {host.username ? `@${host.username}` : 'Hosting this event'}
+                    </span>
                   </span>
                 </span>
               </UserHoverCard>
@@ -484,8 +493,11 @@ export default function EventDetails() {
               <span className="flex items-center gap-3">
                 <Avatar seed={event.hostId || event.id} size={40} />
                 <span>
-                  <span className="block text-[13px] font-semibold">{event.hostName || 'Your host'}</span>
-                  <span className="block text-[11px] text-faint">Host</span>
+                  <span className="flex items-center gap-1.5 text-[13px] font-semibold">
+                    <span className="truncate">{event.hostName || 'Your host'}</span>
+                    <HostTag tone="primary" />
+                  </span>
+                  <span className="block text-[11px] text-faint">Hosting this event</span>
                 </span>
               </span>
             )}

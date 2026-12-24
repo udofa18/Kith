@@ -26,6 +26,7 @@ import { ref, uploadBytes, getDownloadURL } from '../lib/storage';
 import { toast } from 'react-hot-toast';
 import { formatDate } from '../lib/utils';
 import { addFeePayment, canAfford, feeFields, feeOf, formatFee, validateFee, type CommunityFee } from '../lib/communityPricing';
+import { recordXpEvent } from '../lib/xp';
 import FeeEditor from './community/FeeEditor';
 import MemberActionModal from './community/MemberActionModal';
 import BansPanel from './community/BansPanel';
@@ -609,6 +610,24 @@ function MembershipSection({ communityId, community, form, setForm, onSave, isSa
             }
 
             await batch.commit();
+            if (fee && fee.currency === 'xp' && request.userId !== latest?.creatorId) {
+                await recordXpEvent(request.userId, {
+                    amount: -fee.amount,
+                    kind: 'community_fee',
+                    label: `Joined ${latest?.name || 'a community'}`,
+                    detail: 'Community joining fee',
+                    relatedId: communityId,
+                });
+                if (latest?.creatorId) {
+                    await recordXpEvent(latest.creatorId, {
+                        amount: fee.amount,
+                        kind: 'community_fee_received',
+                        label: `Membership fee from ${latest?.name || 'your community'}`,
+                        detail: `Approved ${request.userName || 'a member'}`,
+                        relatedId: communityId,
+                    });
+                }
+            }
             toast.success('Member approved');
         } catch (error) {
             toast.error('Failed to approve member');

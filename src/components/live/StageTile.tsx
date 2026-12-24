@@ -4,6 +4,7 @@ import type { TrackReference, TrackReferenceOrPlaceholder } from '@livekit/compo
 import { Track, type Participant } from 'livekit-client';
 import { MicOff, MonitorUp } from 'lucide-react';
 import { cn } from '../../lib/cn';
+import HostTag from './HostTag';
 
 export type StageTileVariant = 'focus' | 'grid' | 'rail' | 'strip';
 
@@ -160,11 +161,7 @@ export default function StageTile({
       <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-end justify-between gap-2 bg-gradient-to-t from-black/75 via-black/20 to-transparent p-2 sm:p-3">
         <span className="flex min-w-0 items-center gap-1.5 rounded-lg border border-white/10 bg-black/55 px-2 py-1 text-[10px] font-bold text-white backdrop-blur-md sm:text-xs">
           <span className="max-w-[8rem] truncate sm:max-w-[14rem]">{name}</span>
-          {isHost && (
-            <span className="shrink-0 rounded bg-amber-400 px-1 py-0.5 text-[8px] font-black uppercase leading-none text-black">
-              Host
-            </span>
-          )}
+          {isHost && <HostTag className="px-1" />}
           {!participant.isMicrophoneEnabled && <MicOff size={11} className="shrink-0 text-rose-400" />}
         </span>
         {isScreenShare && (

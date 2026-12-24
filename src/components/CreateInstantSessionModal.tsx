@@ -11,6 +11,7 @@ import { normalizeSettings } from '../features/settings/preferences';
 import Avatar from './ui/Avatar';
 import { LoadingBot } from './loading/LoadingBot';
 import ModalShell, { fieldInput, fieldLabel, ghostBtn, primaryBtn } from './ui/ModalShell';
+import HostTag from './live/HostTag';
 
 interface CreateInstantSessionModalProps {
   isOpen: boolean;
@@ -226,7 +227,10 @@ export default function CreateInstantSessionModal({ isOpen, onClose }: CreateIns
             <span className="shrink-0 rounded-full bg-foreground/[0.06] px-2 py-1 font-mono text-[9px] font-bold text-muted-foreground">30:00</span>
           </div>
           <div className="relative mt-3 flex items-center justify-between border-t border-border pt-3 text-[10px] text-muted-foreground">
-            <span className="truncate">{auth.currentUser?.displayName || 'You'} · host</span>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate">{auth.currentUser?.displayName || 'You'}</span>
+              <HostTag tone="primary" />
+            </span>
             <span className="inline-flex shrink-0 items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-success" /> Ready to go</span>
           </div>
         </div>

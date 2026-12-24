@@ -5,6 +5,7 @@ import {
   doc, getDoc, setDoc, deleteDoc, updateDoc, addDoc, getDocs, collection, query, where, limit, increment, serverTimestamp, writeBatch,
 } from 'firebase/firestore';
 import { addFeePayment, feeOf } from '../lib/communityPricing';
+import { recordXpEvent } from '../lib/xp';
 import { cancelCommunityMembership } from '../lib/payments';
 
 /** Follow edges live on both sides: users/{me}/following/{them} and users/{them}/followers/{me}. */
@@ -96,6 +97,25 @@ export async function joinCommunity(
     addFeePayment(batch, fee, uid, community.creatorId);
   }
   await batch.commit();
+
+  if (fee && fee.currency === 'xp' && community.creatorId !== uid) {
+    await recordXpEvent(uid, {
+      amount: -fee.amount,
+      kind: 'community_fee',
+      label: `Joined ${community.name || 'a community'}`,
+      detail: 'Community joining fee',
+      relatedId: community.id,
+    });
+    if (community.creatorId) {
+      await recordXpEvent(community.creatorId, {
+        amount: fee.amount,
+        kind: 'community_fee_received',
+        label: `Membership fee from ${community.name || 'your community'}`,
+        detail: 'Community joining fee',
+        relatedId: community.id,
+      });
+    }
+  }
 
   try {
     await updateDoc(doc(db, 'communities', community.id), { memberCount: increment(1) });

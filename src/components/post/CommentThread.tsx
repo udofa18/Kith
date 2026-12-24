@@ -10,6 +10,7 @@ import { toast } from 'react-hot-toast';
 import { auth, db, handleFirestoreError, OperationType } from '../../firebase';
 import { createNotification } from '../../lib/notifications';
 import { updateDailyStats } from '../../lib/stats';
+import { awardXP } from '../../lib/xp';
 import { useCurrentUser } from '../../contexts/CurrentUserContext';
 import { requireVerifiedEmail } from '../../features/auth/verification';
 import { trackEngagement } from '../../features/feed/signals/tracker';
@@ -265,7 +266,10 @@ export default function CommentThread({ post, collectionName, autoFocus = false 
             type: 'mention', content: replyTo ? 'mentioned you in a reply' : 'mentioned you in a comment', relatedId: post.id,
           }).catch(console.error);
         });
-      updateDoc(doc(db, 'users', uid), { xp: increment(1) }).catch(console.error);
+      awardXP(uid, 1, 'comment_create', {
+        label: replyTo ? 'Replied to a comment' : 'Commented on a post',
+        relatedId: post.id,
+      }).catch(console.error);
       if (post.communityId) {
         updateDailyStats(post.communityId, 'xpAwarded', 1).catch(console.error);
         updateDoc(doc(db, 'communities', post.communityId, 'members', uid), { xp: increment(1) }).catch(console.error);
@@ -330,7 +334,11 @@ export default function CommentThread({ post, collectionName, autoFocus = false 
     try {
       await updateDoc(doc(commentsRef, comment.id), { helpful: true });
       setComments(prev => prev.map(c => (c.id === comment.id ? { ...c, helpful: true } : c)));
-      await updateDoc(doc(db, 'users', comment.authorUid), { xp: increment(HELPFUL_XP) });
+      await awardXP(comment.authorUid, HELPFUL_XP, 'helpful_feedback', {
+        label: 'Feedback marked helpful',
+        detail: `${me?.displayName || auth.currentUser?.displayName || 'The author'} marked your feedback as helpful`,
+        relatedId: post.id,
+      });
       await createNotification({
         recipientId: comment.authorUid, senderId: uid,
         senderName: me?.displayName || 'Someone', senderPhoto: me?.profileImage || '',

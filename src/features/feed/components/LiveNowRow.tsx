@@ -9,6 +9,7 @@ import { queryKeys } from '../../../lib/queryClient';
 import { eventHref, liveRoomPath } from '../../../lib/eventLinks';
 import { useLiveStatus } from '../../../contexts/LiveStatusContext';
 import { useCurrentUser } from '../../../contexts/CurrentUserContext';
+import HostTag from '../../../components/live/HostTag';
 import { displayName, photoOf } from '../../profile/api';
 import { fetchViewerContext } from '../api/viewer';
 
@@ -144,9 +145,10 @@ export default function LiveNowRow({ onGoLive }: { onGoLive?: () => void }) {
                   className="relative flex w-[240px] shrink-0 snap-start items-center gap-2.5 overflow-hidden rounded-[22px] bg-[#1b1720] px-4 py-3.5 text-[#f7f2e8] shadow-[0_18px_50px_-30px_rgba(14,11,19,0.9)] transition-transform hover:-translate-y-0.5 sm:w-[330px] sm:gap-3"
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-semibold leading-snug">
-                      {hostName || 'Someone'}{' '}
-                      <span className="font-medium text-[#f7f2e8]/60">is Live</span>
+                    <p className="flex min-w-0 items-center gap-1.5 text-[13px] font-semibold leading-snug">
+                      <span className="truncate">{hostName || 'Someone'}</span>
+                      <HostTag />
+                      <span className="shrink-0 font-medium text-[#f7f2e8]/60">is Live</span>
                     </p>
                     <p
                       className={`mt-1 line-clamp-2 font-display text-[15px] font-semibold leading-snug tracking-[-0.02em] ${accent.title}`}

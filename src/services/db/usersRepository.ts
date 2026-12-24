@@ -1,5 +1,6 @@
 import { doc, getDoc, getDocs, setDoc, serverTimestamp, increment, collection, query, where, limit } from 'firebase/firestore';
 import { db } from '../../firebase';
+import { recordXpEvent } from '../../lib/xp';
 import { getSupabase } from '../../supabase';
 import { dualWrite, dualRead } from './utils';
 import { firestoreUserToRow, supabaseUserToApp } from '../../lib/db-mappers';
@@ -177,6 +178,12 @@ export class UsersRepository {
       },
       'completeOnboarding'
     );
+    await recordXpEvent(uid, {
+      amount: ONBOARDING_XP_BONUS,
+      kind: 'onboarding_bonus',
+      label: 'Completed onboarding',
+      detail: 'Welcome to Kith',
+    });
   }
 
   async getTopByXp(limit: number): Promise<Record<string, unknown>[]> {

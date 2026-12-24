@@ -4,6 +4,7 @@
  */
 import { doc, increment, updateDoc } from 'firebase/firestore';
 import { db } from '../../firebase';
+import { recordXpEvent } from '../../lib/xp';
 
 export interface Streak {
   current: number;
@@ -63,5 +64,12 @@ export async function recordShipLog(uid: string, prev: Streak | null | undefined
   const next = advanceStreak(prev);
   if (next === prev) return next;
   await updateDoc(doc(db, 'users', uid), { streak: next, xp: increment(SHIPLOG_XP) });
+  await recordXpEvent(uid, {
+    amount: SHIPLOG_XP,
+    kind: 'ship_log',
+    label: 'Shared a ship log',
+    detail: next.current > 1 ? `Day ${next.current} streak` : 'Started a ship streak',
+    relatedId: next.lastDay,
+  });
   return next;
 }

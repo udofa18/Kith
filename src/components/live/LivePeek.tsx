@@ -7,6 +7,7 @@ import { useLiveSessionInfo } from '../../hooks/useLiveSessionInfo';
 import { LoadingBot } from '../loading/LoadingBot';
 import { liveExitHref, liveRoomPath } from '../../lib/eventLinks';
 import type { LiveEventPreview, LiveSessionInfo } from '../../lib/liveSessionInfo';
+import HostTag from './HostTag';
 
 const CARD_WIDTH = 300;
 const OPEN_DELAY = 350;
@@ -210,7 +211,10 @@ function PeekBody({ eventId, onNavigate }: { eventId: string; onNavigate: () => 
                 referrerPolicy="no-referrer"
               />
               <div className="min-w-0">
-                <p className="truncate text-[12px] font-semibold">{host.name}</p>
+                <p className="flex items-center gap-1.5 text-[12px] font-semibold">
+                  <span className="truncate">{host.name}</span>
+                  <HostTag tone="primary" />
+                </p>
                 {host.username && <p className="truncate text-[10px] text-foreground/45">@{host.username}</p>}
               </div>
             </>

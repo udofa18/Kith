@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db } from '../../firebase';
+import HostTag from './HostTag';
 import { 
   collection, 
   addDoc, 
@@ -373,10 +374,10 @@ export default function LiveStreamRoom(props: LiveStreamRoomProps) {
                                            </div>
                                            <div>
                                                <p className="text-sm font-bold text-foreground dark:text-white flex items-center gap-2">
-                                                   {p.name || p.identity}
-                                                   {p.identity === props.hostId ? <span className="px-1.5 py-0.5 bg-primary/20 text-primary text-[8px] font-black uppercase rounded">Host</span> : null}
+                                                   <span className="truncate">{p.name || p.identity}</span>
+                                                   {p.identity === props.hostId ? <HostTag tone="primary" /> : null}
                                                </p>
-                                               <p className="text-[11px] text-foreground/45">{p.identity === props.hostId ? 'Host' : p.isLocal ? 'You' : 'Watching'}</p>
+                                               <p className="text-[11px] text-foreground/45">{p.identity === props.hostId ? 'Hosting' : p.isLocal ? 'You' : 'Watching'}</p>
                                            </div>
                                        </div>
                                        

@@ -21,6 +21,7 @@ import { formatDate } from '../lib/utils';
 import { eventHref, isInstantLiveSession } from '../lib/eventLinks';
 import { LoadingBot } from '../components/loading/LoadingBot';
 import EventCover from '../components/events/EventCover';
+import HostTag from '../components/live/HostTag';
 import EventRow from '../components/events/EventRow';
 import CityPicker, { type CityValue } from '../components/events/CityPicker';
 import DateStrip, { dayKey } from '../components/events/DateStrip';
@@ -499,11 +500,12 @@ function LiveFeature({ event }: { event: any }) {
           {event.description || 'A room is open and people are inside. Pull up a chair.'}
         </p>
         <div className="mt-5 flex items-center justify-between gap-3">
-          <span className="flex items-center gap-2 text-[11px] text-white/60">
-            <span className="grid h-6 w-6 place-items-center rounded-full bg-white/15 text-[10px] font-bold text-white">
+          <span className="flex min-w-0 items-center gap-2 text-[11px] text-white/60">
+            <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-white/15 text-[10px] font-bold text-white">
               {(event.hostName || 'H').charAt(0).toUpperCase()}
             </span>
-            {event.hostName || 'Your host'}
+            <span className="truncate">{event.hostName || 'Your host'}</span>
+            <HostTag />
           </span>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-2 text-[11px] font-bold text-[#1a1210] transition-transform duration-300 group-hover:translate-x-0.5">
             Join the room <ArrowUpRight size={13} />
@@ -527,7 +529,14 @@ function LiveLine({ event }: { event: any }) {
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[12px] font-semibold">{event.title}</span>
         <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-faint">
-          <Users size={10} /> {event.attendeeCount || 0} listening
+          {event.hostName && (
+            <>
+              <span className="truncate">{event.hostName}</span>
+              <HostTag tone="primary" />
+              <span className="h-0.5 w-0.5 shrink-0 rounded-full bg-current opacity-40" />
+            </>
+          )}
+          <Users size={10} className="shrink-0" /> {event.attendeeCount || 0} listening
         </span>
       </span>
       <ArrowUpRight size={14} className="shrink-0 text-faint transition-all group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary" />

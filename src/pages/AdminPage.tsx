@@ -14,6 +14,7 @@ import { supabase } from '../supabase';
 import { LoadingBot } from '../components/loading/LoadingBot';
 import { makeProductSlug } from '../lib/marketplace';
 import { formatPrice } from '../lib/payments';
+import { recordXpEvent } from '../lib/xp';
 import { 
   ShieldCheck, 
   Users, 
@@ -216,7 +217,17 @@ export default function AdminPage({ user }: { user?: any }) {
 
   const handleUpdateUserXp = async (userId: string) => {
     try {
+      const previousXp = Number(selectedUser?.xp) || 0;
       await updateDoc(doc(db, 'users', userId), { xp: editUserXp });
+      const delta = editUserXp - previousXp;
+      if (delta !== 0) {
+        await recordXpEvent(userId, {
+          amount: delta,
+          kind: 'admin_adjustment',
+          label: 'Admin XP adjustment',
+          detail: delta > 0 ? 'Added by a platform admin' : 'Removed by a platform admin',
+        });
+      }
       toast.success(`User XP adjusted to ${editUserXp}`);
       if (selectedUser?.id === userId) {
         setSelectedUser(prev => prev ? { ...prev, xp: editUserXp } : null);

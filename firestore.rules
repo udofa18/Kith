@@ -1006,6 +1006,32 @@ service cloud.firestore {
                       )
                     )));
 
+      // XP history ledger: members read their own entries; other members may write a credit when
+      // they award XP (helpful feedback, invite reward, membership fee, live gift).
+      match /xpEvents/{eventId} {
+        function isValidXpEvent(data) {
+          return data.keys().hasAll(['amount', 'kind', 'label', 'createdAt']) &&
+                 data.keys().hasOnly(['amount', 'kind', 'label', 'detail', 'relatedId', 'createdAt']) &&
+                 data.amount is number &&
+                 data.amount != 0 &&
+                 data.amount >= -100000 &&
+                 data.amount <= 100000 &&
+                 data.kind is string &&
+                 data.kind.size() > 0 &&
+                 data.kind.size() <= 64 &&
+                 data.label is string &&
+                 data.label.size() > 0 &&
+                 data.label.size() <= 160 &&
+                 (!('detail' in data) || data.detail == null || (data.detail is string && data.detail.size() <= 240)) &&
+                 (!('relatedId' in data) || data.relatedId == null || data.relatedId is string) &&
+                 data.createdAt is timestamp;
+        }
+
+        allow read: if isOwner(userId) || isAdmin();
+        allow create: if isAuthenticated() && isValidXpEvent(request.resource.data);
+        allow update, delete: if false;
+      }
+
       match /followers/{followerId} {
         allow read: if true;
         allow write: if isOwner(followerId);

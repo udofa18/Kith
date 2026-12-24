@@ -73,6 +73,9 @@ import LiveChat from '../components/live/LiveChat';
 import LivePolls from '../components/live/LivePolls';
 import LiveQA from '../components/live/LiveQA';
 import LiveLobby from '../components/live/LiveLobby';
+import HostTag from '../components/live/HostTag';
+import UnreadBadge from '../components/live/UnreadBadge';
+import { useLiveChatUnread } from '../hooks/useLiveChatUnread';
 import LiveGiftSheet from '../components/live/LiveGiftSheet';
 import type { LiveGiftAnnouncement } from '../lib/liveGifts';
 import Avatar from '../components/ui/Avatar';
@@ -139,6 +142,8 @@ export default function LiveSession() {
   const needsGuestName = !auth.currentUser && !guestName.trim() && !storedSession;
   const wantsRoom = joinRequested || explicitJoin || storedSession;
   const showLobby = !!eventId && (!wantsRoom || needsGuestName);
+  const chatVisible = !showLobby && !session.isMinimized && showSidebar && activeTab === 'chat';
+  const chatUnread = useLiveChatUnread(showLobby ? undefined : eventId, chatVisible);
   const startedForRef = useRef<string | null>(null);
   // True once this page has actually been connected to its room. Clearing the
   // session afterwards (disconnect, host end) should navigate away; a failed
@@ -602,6 +607,7 @@ export default function LiveSession() {
           )}
           <span className="hidden h-4 w-px bg-white/10 sm:block" />
           <h1 className="truncate text-[13px] font-semibold text-white/90 sm:max-w-[38vw] sm:text-sm">{event?.title}</h1>
+          <SessionHostName hostId={event?.hostId} hostName={event?.hostName} />
           <RoomPresence />
         </div>
 
@@ -632,10 +638,22 @@ export default function LiveSession() {
           )}
           <button
             onClick={() => setShowSidebar(!showSidebar)}
-            className={`rounded-xl p-2 transition-colors ${showSidebar ? 'bg-primary text-white' : 'text-white/45 hover:bg-white/5 hover:text-white'}`}
-            title={showSidebar ? 'Hide the side panel' : 'Open the side panel'}
+            className={`relative rounded-xl p-2 transition-colors ${showSidebar ? 'bg-primary text-white' : 'text-white/45 hover:bg-white/5 hover:text-white'}`}
+            title={
+              showSidebar
+                ? 'Hide the side panel'
+                : chatUnread > 0
+                  ? `Open the side panel · ${chatUnread} unread ${chatUnread === 1 ? 'message' : 'messages'}`
+                  : 'Open the side panel'
+            }
           >
             <ChatIcon size={18} />
+            {!showSidebar && (
+              <UnreadBadge
+                count={chatUnread}
+                className="absolute -right-1 -top-1 h-[18px] min-w-[18px] px-1 text-[9px] ring-2 ring-[#08060b]"
+              />
+            )}
           </button>
           {canManage && (
             <button
@@ -808,6 +826,8 @@ export default function LiveSession() {
                 canManage={canManage}
                 settings={settings}
                 spotlightIdentity={spotlightIdentity}
+                chatUnread={chatUnread}
+                hostId={event?.hostId}
                 onSpotlight={setSpotlightIdentity}
                 onClose={() => setShowSidebar(false)}
                 isDesktop
@@ -837,6 +857,8 @@ export default function LiveSession() {
                   canManage={canManage}
                   settings={settings}
                   spotlightIdentity={spotlightIdentity}
+                  chatUnread={chatUnread}
+                  hostId={event?.hostId}
                   onSpotlight={setSpotlightIdentity}
                   onClose={() => setShowSidebar(false)}
                   isDesktop={false}
@@ -1154,6 +1176,8 @@ function SidebarPanel({
   canManage,
   settings,
   spotlightIdentity,
+  chatUnread,
+  hostId,
   onSpotlight,
   onClose,
   isDesktop,
@@ -1164,6 +1188,8 @@ function SidebarPanel({
   canManage: boolean;
   settings: LiveSessionSettings;
   spotlightIdentity: string | null;
+  chatUnread: number;
+  hostId?: string;
   onSpotlight: (identity: string | null) => void;
   onClose: () => void;
   isDesktop: boolean;
@@ -1189,7 +1215,10 @@ function SidebarPanel({
               }`}
             >
               {tab.icon}
-              {tab.label}
+              <span className="flex items-center gap-1">
+                {tab.label}
+                {tab.id === 'chat' && <UnreadBadge count={chatUnread} />}
+              </span>
               {tab.locked && <Lock size={8} className="absolute right-2 top-2 text-amber-400/70" />}
               {on && <span className="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-primary" />}
             </button>
@@ -1210,6 +1239,7 @@ function SidebarPanel({
           <ParticipantsPanel
             canManage={canManage}
             spotlightIdentity={spotlightIdentity}
+            hostId={hostId}
             onSpotlight={onSpotlight}
           />
         )}
@@ -1221,10 +1251,12 @@ function SidebarPanel({
 function ParticipantsPanel({
   canManage,
   spotlightIdentity,
+  hostId,
   onSpotlight,
 }: {
   canManage: boolean;
   spotlightIdentity: string | null;
+  hostId?: string;
   onSpotlight: (identity: string | null) => void;
 }) {
   const participants = useParticipants();
@@ -1272,6 +1304,7 @@ function ParticipantsPanel({
           try { meta = participant.metadata ? JSON.parse(participant.metadata) : {}; } catch { meta = {}; }
           const isMe = participant.identity === localParticipant?.identity;
           const isSpotlight = spotlightIdentity === participant.identity;
+          const isHost = !!hostId && participant.identity === hostId;
 
           return (
             <div
@@ -1286,9 +1319,10 @@ function ParticipantsPanel({
 
               <div className="min-w-0 flex-1">
                 <p className="flex items-center gap-1.5 truncate text-[12px] font-semibold text-white/90">
-                  {participant.name || participant.identity}
-                  {isMe && <span className="text-[9px] font-medium text-white/35">you</span>}
-                  {isSpotlight && <Star size={10} className="fill-amber-400 text-amber-400" />}
+                  <span className="truncate">{participant.name || participant.identity}</span>
+                  {isHost && <HostTag />}
+                  {isMe && <span className="shrink-0 text-[9px] font-medium text-white/35">you</span>}
+                  {isSpotlight && <Star size={10} className="shrink-0 fill-amber-400 text-amber-400" />}
                 </p>
                 <p className="mt-0.5 flex items-center gap-2 text-[10px] text-white/35">
                   {participant.isMicrophoneEnabled ? <Mic size={10} /> : <MicOff size={10} className="text-red-400/80" />}
@@ -1569,6 +1603,24 @@ function useViewportOrientation() {
   return portrait;
 }
 
+/** Shows who is hosting next to the room title, using the event doc or the live room roster. */
+function SessionHostName({ hostId, hostName }: { hostId?: string; hostName?: string }) {
+  const participants = useParticipants();
+  const hostParticipant = hostId
+    ? participants.find(participant => participant.identity === hostId)
+    : undefined;
+  const name = hostName || hostParticipant?.name || '';
+  if (!name) return null;
+
+  return (
+    <span className="hidden min-w-0 items-center gap-1.5 text-[11px] text-white/45 sm:flex">
+      <span className="h-3 w-px bg-white/10" />
+      <span className="max-w-[10rem] truncate">{name}</span>
+      <HostTag />
+    </span>
+  );
+}
+
 function readParticipantMeta(participant?: Participant): Record<string, any> {
   if (!participant?.metadata) return {};
   try {
@@ -1664,6 +1716,7 @@ function SessionLayout({
         {pinnedTrack ? (
           <TrackRefContext.Provider value={pinnedTrack}>
             <CustomParticipantTile
+              hostId={hostId}
               onPin={() => onPin(pinnedTrack.participant.identity, pinnedTrack.source)}
               isPinned
               fitMode={contain ? 'contain' : 'cover'}
@@ -1693,7 +1746,8 @@ function SessionLayout({
                   <button
                     key={`${participant.identity}-${track.source}`}
                     onClick={() => onPin(participant.identity, track.source)}
-                    className="flex w-12 shrink-0 flex-col items-center gap-1"
+                    title={isHost ? `${participant.name || 'Host'} · Host` : participant.name || 'Guest'}
+                    className={`flex shrink-0 flex-col items-center gap-1 ${isHost ? 'w-16' : 'w-12'}`}
                   >
                     <span
                       className={`relative grid h-9 w-9 place-items-center overflow-hidden rounded-full bg-white/10 text-[11px] font-bold uppercase text-white/75 ring-2 transition-all ${
@@ -1712,11 +1766,14 @@ function SessionLayout({
                       )}
                     </span>
                     <span
-                      className={`w-full truncate text-center text-[9px] font-semibold ${
+                      className={`flex w-full flex-col items-center gap-0.5 text-center text-[9px] font-semibold ${
                         isHost ? 'text-amber-300' : 'text-white/60'
                       }`}
                     >
-                      {isHost ? 'Host' : participant.name || 'Guest'}
+                      <span className="w-full truncate">
+                        {participant.name || (isHost ? 'Host' : 'Guest')}
+                      </span>
+                      {isHost && <HostTag className="px-1 py-0.5 text-[7px]" />}
                     </span>
                   </button>
                 );
@@ -1765,7 +1822,7 @@ function SessionLayout({
                 onClick={() => onPin(track.participant.identity, track.source)}
               >
                 <TrackRefContext.Provider value={track}>
-                  <CustomParticipantTile isSmall onPin={() => onPin(track.participant.identity, track.source)} />
+                  <CustomParticipantTile isSmall hostId={hostId} onPin={() => onPin(track.participant.identity, track.source)} />
                 </TrackRefContext.Provider>
               </motion.div>
             ))}
@@ -1781,12 +1838,14 @@ function CustomParticipantTile({
   onPin,
   isPinned = false,
   fitMode = 'cover',
+  hostId,
   onVideoDimensions,
 }: { 
   isSmall?: boolean; 
   onPin?: () => void;
   isPinned?: boolean;
   fitMode?: 'contain' | 'cover';
+  hostId?: string;
   onVideoDimensions?: (dimensions: { width: number; height: number }) => void;
 }) {
   const trackRef = useTrackRefContext();
@@ -1809,6 +1868,7 @@ function CustomParticipantTile({
   if (!participant || !trackRef) return null;
 
   const isLocal = participant.identity === auth.currentUser?.uid;
+  const isHost = !!hostId && participant.identity === hostId;
   const participantMetadata = readParticipantMeta(participant);
   const avatarUrl = participantMetadata.photoURL || participantMetadata.avatar || (participant.identity.startsWith('guest_') ? `https://api.dicebear.com/7.x/initials/svg?seed=${participant.identity}` : null);
   const handRaised = participantMetadata.handRaised;
@@ -1870,10 +1930,11 @@ function CustomParticipantTile({
               )}
             </div>
             {!isSmall && (
-              <div className="px-4 py-1.5 rounded-full bg-black/40 backdrop-blur-md border border-white/10">
+              <div className="flex items-center gap-2 px-4 py-1.5 rounded-full bg-black/40 backdrop-blur-md border border-white/10">
                 <span className="text-sm font-medium text-white/80">
                   {participant.name || participant.identity}
                 </span>
+                {isHost && <HostTag />}
               </div>
             )}
           </div>
@@ -1906,6 +1967,7 @@ function CustomParticipantTile({
           <span className={`${isSmall ? 'text-[10px]' : 'text-xs'} font-bold text-white truncate max-w-[150px]`}>
             {participant.name || participant.identity}
           </span>
+          {isHost && <HostTag className={isSmall ? 'px-1 py-0.5 text-[7px]' : undefined} />}
           {!participant.isMicrophoneEnabled && (
             <MicOff size={isSmall ? 10 : 12} className="text-red-500" />
           )}

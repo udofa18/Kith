@@ -11,6 +11,7 @@ import {
   Store,
   Users,
   Wallet,
+  Zap,
 } from 'lucide-react';
 import { auth } from '../../firebase';
 import { fetchStorefront } from '../../lib/studio';
@@ -21,6 +22,7 @@ const NAV = [
   { to: '/studio/products', label: 'Products', icon: Package },
   { to: '/studio/orders', label: 'Orders', icon: ReceiptText },
   { to: '/studio/customers', label: 'Customers', icon: Users },
+  { to: '/studio/xp', label: 'XP history', icon: Zap },
   { to: '/studio/payouts', label: 'Payouts', icon: Wallet },
   { to: '/studio/settings', label: 'Storefront', icon: Settings },
 ] as const;
@@ -30,6 +32,7 @@ const TITLES: Record<string, string> = {
   '/studio/products': 'Products',
   '/studio/orders': 'Orders',
   '/studio/customers': 'Customers',
+  '/studio/xp': 'XP history',
   '/studio/payouts': 'Payouts',
   '/studio/settings': 'Storefront settings',
 };

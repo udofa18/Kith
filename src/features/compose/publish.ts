@@ -15,6 +15,7 @@ import { attachFeedMediaToPost, uploadFeedImage } from '../../lib/media/client';
 import { createNotification } from '../../lib/notifications';
 import { updateDailyStats } from '../../lib/stats';
 import { advanceStreak, recordShipLog, type Streak } from '../shiplog/streak';
+import { awardXP } from '../../lib/xp';
 import { buildSearchTokens, extractHashtags, mergeTags, normalizeTag } from '../search/tokens';
 import type { DraftMedia, MediaProgress, PostDraft, UploadedDraftMedia } from './types';
 
@@ -473,7 +474,17 @@ async function runPostSideEffects(context: SideEffectContext): Promise<void> {
 
   // Universal XP for posting.
   try {
-    await updateDoc(doc(db, 'users', userId), { xp: increment(2) });
+    const postLabel =
+      draft.kind === 'shiplog'
+        ? 'Published a ship log'
+        : draft.communityId
+          ? 'Posted in a community'
+          : 'Published a post';
+    await awardXP(userId, 2, 'post_create', {
+      label: postLabel,
+      detail: draft.communityId ? undefined : 'Shared with the feed',
+      relatedId: postId,
+    });
   } catch (error) {
     console.warn('[post] XP update failed:', error);
   }

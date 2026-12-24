@@ -56,6 +56,7 @@ import StudioOverview from './pages/studio/StudioOverview';
 import StudioProducts from './pages/studio/StudioProducts';
 import StudioOrders from './pages/studio/StudioOrders';
 import StudioCustomers from './pages/studio/StudioCustomers';
+import StudioXpHistory from './pages/studio/StudioXpHistory';
 import StudioPayouts from './pages/studio/StudioPayouts';
 import StudioSettings from './pages/studio/StudioSettings';
 import LovePagesPage from './pages/love/LovePagesPage';
@@ -208,6 +209,7 @@ function AppRoutes({ user, onboardingRequired }: { user: any, onboardingRequired
         <Route path="products" element={<StudioProducts />} />
         <Route path="orders" element={<StudioOrders />} />
         <Route path="customers" element={<StudioCustomers />} />
+        <Route path="xp" element={<StudioXpHistory />} />
         <Route path="payouts" element={<StudioPayouts />} />
         <Route path="settings" element={<StudioSettings />} />
       </Route>

@@ -36,6 +36,7 @@ import { toast } from 'react-hot-toast';
 import { auth } from '../../firebase';
 import { liveRoomPath } from '../../lib/eventLinks';
 import { useDocumentPiP } from '../../hooks/useDocumentPiP';
+import HostTag from './HostTag';
 
 export default function FloatingLiveSession() {
   const { session, expandSession, endSession, endSessionForEveryone } = useLiveSession();
@@ -83,6 +84,7 @@ export default function FloatingLiveSession() {
         <div className="w-full h-screen bg-black overflow-hidden relative flex flex-col group">
           <MiniPlayerContent 
             title={session.eventTitle} 
+            hostId={session.eventData?.hostId}
             onExpand={handleExpand}
             onClose={handleClose}
             onMinimize={handleExpand} 
@@ -104,6 +106,7 @@ export default function FloatingLiveSession() {
     >
       <MiniPlayerContent 
         title={session.eventTitle} 
+        hostId={session.eventData?.hostId}
         onExpand={handleExpand}
         onClose={handleClose}
         onMinimize={handleExpand} 
@@ -116,6 +119,7 @@ export default function FloatingLiveSession() {
 
 function MiniPlayerContent({ 
   title, 
+  hostId,
   onExpand, 
   onClose,
   onMinimize,
@@ -123,6 +127,7 @@ function MiniPlayerContent({
   isSmall 
 }: { 
   title?: string, 
+  hostId?: string,
   onExpand: () => void, 
   onClose: () => void,
   onMinimize: () => void,
@@ -221,8 +226,11 @@ function MiniPlayerContent({
               <MicOff size={10} className="text-red-500" />
             </div>
           </div>
-          <p className="mt-3 text-[10px] text-white/40 uppercase tracking-widest font-black">
-            {activeParticipant ? (activeParticipant.name || activeParticipant.identity) : 'Host Session'}
+          <p className="mt-3 flex items-center gap-1.5 text-[10px] text-white/40 uppercase tracking-widest font-black">
+            <span className="truncate">
+              {activeParticipant ? (activeParticipant.name || activeParticipant.identity) : 'Host Session'}
+            </span>
+            {activeParticipant && hostId && activeParticipant.identity === hostId && <HostTag />}
           </p>
         </div>
       )}

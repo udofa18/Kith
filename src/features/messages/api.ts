@@ -10,6 +10,7 @@ import {
 import { getDownloadURL, ref, uploadBytesResumable } from '../../lib/storage';
 import { db } from '../../firebase';
 import { createNotification } from '../../lib/notifications';
+import { recordXpEvent } from '../../lib/xp';
 import { getConversationId, type ConversationData, type ConversationStatus } from '../../lib/messaging';
 import { canMessageTarget } from '../settings/preferences';
 
@@ -277,6 +278,12 @@ export async function sendGift(convId: string, me: Sender, otherId: string, amou
     [`unreadCount.${otherId}`]: increment(1),
   });
   await batch.commit();
+  await recordXpEvent(otherId, {
+    amount,
+    kind: 'xp_gift_received',
+    label: 'XP gift in a chat',
+    detail: me.name ? `From ${me.name}` : undefined,
+  });
 }
 
 /**

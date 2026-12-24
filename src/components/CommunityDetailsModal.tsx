@@ -13,6 +13,7 @@ import { categoryLabel, categoryOf } from '../lib/communityCategories';
 import { canAfford, feeIsRealMoney, feeOf, formatFee } from '../lib/communityPricing';
 import { beginCheckout } from '../lib/payments';
 import { memberAccess } from '../lib/membershipAccess';
+import { awardXP } from '../lib/xp';
 
 export default function CommunityDetailsModal({ isOpen, onClose, communityId, onJoinSuccess, inviteCode }: { 
   isOpen: boolean, 
@@ -312,16 +313,20 @@ export default function CommunityDetailsModal({ isOpen, onClose, communityId, on
                 
                 // Reward Referee (the joining user)
                 if (inviteData.rewardXp > 0) {
-                  await updateDoc(doc(db, 'users', auth.currentUser.uid), {
-                    xp: increment(inviteData.rewardXp)
+                  await awardXP(auth.currentUser.uid, inviteData.rewardXp, 'invite_reward', {
+                    label: 'Joined with an invite code',
+                    detail: community.name ? `Welcome to ${community.name}` : undefined,
+                    relatedId: communityId,
                   });
                   toast.success(`Welcome Reward: +${inviteData.rewardXp} XP!`, { icon: '🎁' });
                 }
 
                 // Reward Referrer (the creator of the link)
                 if (inviteData.creatorId && inviteData.rewardXp > 0) {
-                  await updateDoc(doc(db, 'users', inviteData.creatorId), {
-                    xp: increment(inviteData.rewardXp)
+                  await awardXP(inviteData.creatorId, inviteData.rewardXp, 'invite_referral', {
+                    label: 'Someone joined with your invite',
+                    detail: `${auth.currentUser.displayName || 'A member'} joined ${community.name || 'your community'}`,
+                    relatedId: communityId,
                   });
                   
                   // Notify referrer

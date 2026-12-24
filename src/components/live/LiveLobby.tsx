@@ -17,6 +17,7 @@ import { LoadingBot } from '../loading/LoadingBot';
 import { LiveSessionInfoError } from '../../lib/liveSessionInfo';
 import { liveExitHref, liveRoomPath } from '../../lib/eventLinks';
 import { auth } from '../../firebase';
+import HostTag from './HostTag';
 
 /**
  * Pre-join lobby for a live room.
@@ -301,9 +302,12 @@ export default function LiveLobby({
                     referrerPolicy="no-referrer"
                   />
                   <div className="min-w-0">
-                    <p className="truncate text-[13px] font-semibold">{data.host.name}</p>
+                    <p className="flex items-center gap-1.5 text-[13px] font-semibold">
+                      <span className="truncate">{data.host.name}</span>
+                      <HostTag />
+                    </p>
                     <p className="truncate text-[11px] text-white/35">
-                      Host{data.host.username ? ` · @${data.host.username}` : ''}
+                      {data.host.username ? `@${data.host.username}` : 'Hosting this session'}
                     </p>
                   </div>
                   {data.coHosts.length > 0 && (
