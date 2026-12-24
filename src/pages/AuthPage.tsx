@@ -125,7 +125,7 @@ export default function AuthPage() {
     try {
       if (mode === 'signup') {
         await AuthService.signupWithEmail(email, password, name);
-        toast.success('Account created. Check your inbox to verify your email.');
+        toast.success('Account created.');
       } else {
         await AuthService.loginWithEmail(email, password);
       }

@@ -9,6 +9,7 @@
 import { collection, doc, getDoc, getDocs, increment, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { toast } from 'react-hot-toast';
 import { auth, db, handleFirestoreError, OperationType } from '../../firebase';
+import { isEmailVerified } from '../auth/verification';
 import { getDownloadURL, ref, uploadBytesResumable } from '../../lib/storage';
 import { attachFeedMediaToPost, uploadFeedImage } from '../../lib/media/client';
 import { createNotification } from '../../lib/notifications';
@@ -35,6 +36,9 @@ export function postErrorMessage(error: unknown): string {
   if (!trimmed) return 'Couldn’t publish your post. Check your connection and try again.';
   // `handleFirestoreError` serialises a diagnostic object; don't show that to users.
   if (trimmed.startsWith('{"error"')) {
+    if (/permission|insufficient/i.test(trimmed)) {
+      return 'You don’t have permission to publish this post. Verify your email (and sign in again if needed), then retry.';
+    }
     return 'Couldn’t publish your post. Check your connection and try again.';
   }
   if (/network|offline|failed to fetch|unavailable|timeout/i.test(trimmed)) {
@@ -241,10 +245,40 @@ export async function publishPost(
   const created = !existing.exists();
 
   if (created) {
+    if (!isEmailVerified()) {
+      throw new Error('Verify your email before publishing a post. Open the link we sent to your inbox, then try again.');
+    }
+
+    // The rules check the `email_verified` claim on the ID token. If the member verified after
+    // signing in, force a token refresh so the write carries the updated claim.
     try {
-      await setDoc(postRef, postData);
+      const token = await user.getIdTokenResult();
+      if (token.claims.email_verified !== true && user.emailVerified) {
+        await user.getIdToken(true);
+      }
+    } catch {
+      // Best effort: the rules remain the source of truth, and provider accounts are trusted there.
+    }
+
+    const write = () => setDoc(postRef, postData);
+    try {
+      await write();
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, 'posts');
+      const code = (error as { code?: string } | null)?.code;
+      // A stale token can be rejected once; refresh and retry once before reporting failure.
+      let retried = false;
+      if (code === 'permission-denied') {
+        try {
+          await user.getIdToken(true);
+          if (isEmailVerified()) {
+            await write();
+            retried = true;
+          }
+        } catch {
+          // Fall through to the original error handling below.
+        }
+      }
+      if (!retried) handleFirestoreError(error, OperationType.CREATE, 'posts');
     }
   }
 

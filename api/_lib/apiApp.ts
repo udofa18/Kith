@@ -48,6 +48,7 @@ import {
   reconcileCommunityMemberships,
 } from './communityBilling.js';
 import { ensureFirebaseRoleClaim } from './authClaims.js';
+import { autoVerifyCallerEmail } from './emailVerification.js';
 import { registerGithubRoutes } from './github.js';
 import { firebaseApp } from './firebaseApp.js';
 import {
@@ -196,6 +197,12 @@ export function createApiApp() {
   // Supabase third-party auth needs the Firebase role claim on new accounts.
   app.post('/api/auth/role-claim', async (req, res) => {
     const { status, body } = await ensureFirebaseRoleClaim(req.headers.authorization);
+    res.status(status).json(body);
+  });
+
+  // Email/password and OAuth sign-ups are verified automatically (see emailVerification.ts).
+  app.post('/api/auth/verify-email', async (req, res) => {
+    const { status, body } = await autoVerifyCallerEmail(req.headers.authorization);
     res.status(status).json(body);
   });
 

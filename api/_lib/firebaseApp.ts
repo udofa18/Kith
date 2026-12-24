@@ -48,7 +48,11 @@ export async function callerFromAuthHeader(
   if (!authorization?.startsWith('Bearer ')) return null;
   try {
     const decoded = await firebaseApp().auth().verifyIdToken(authorization.slice(7));
-    return { uid: decoded.uid, emailVerified: decoded.email_verified === true };
+    const identities = decoded.firebase?.identities ?? {};
+    const trustedProvider = Boolean(decoded.email) && (
+      Array.isArray(identities['google.com']) || Array.isArray(identities['github.com'])
+    );
+    return { uid: decoded.uid, emailVerified: decoded.email_verified === true || trustedProvider };
   } catch {
     return null;
   }

@@ -7,11 +7,25 @@
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { toast } from 'react-hot-toast';
-import { sendEmailVerification } from 'firebase/auth';
+import { sendEmailVerification, type User } from 'firebase/auth';
 import { auth } from '../../firebase';
 
 export const RESEND_COOLDOWN_MS = 60_000;
 const cooldownKey = (uid: string) => `kith:verify-email-sent:${uid}`;
+
+/**
+ * OAuth providers that only hand Firebase an email address after verifying it. Firebase does not
+ * always set `emailVerified` on the user record / ID token for these providers, so they are
+ * treated as verified when they carry an email. This matches the `isEmailVerified()` rule.
+ */
+const TRUSTED_EMAIL_PROVIDERS = new Set(['google.com', 'github.com']);
+
+export function userEmailIsVerified(user: Pick<User, 'email' | 'emailVerified' | 'providerData'> | null | undefined): boolean {
+  if (!user) return false;
+  if (user.emailVerified === true) return true;
+  if (!user.email) return false;
+  return user.providerData.some((provider) => TRUSTED_EMAIL_PROVIDERS.has(provider.providerId));
+}
 
 const listeners = new Set<() => void>();
 
@@ -23,7 +37,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 function getSnapshot(): boolean {
-  return auth.currentUser?.emailVerified === true;
+  return userEmailIsVerified(auth.currentUser);
 }
 
 /** Call after sign-in/out or a reload so every verification surface re-renders. */
@@ -32,7 +46,7 @@ export function notifyVerificationChanged(): void {
 }
 
 export function isEmailVerified(): boolean {
-  return auth.currentUser?.emailVerified === true;
+  return userEmailIsVerified(auth.currentUser);
 }
 
 /** Live `emailVerified` flag from the Firebase auth user. */
@@ -60,6 +74,43 @@ export function useResendCooldown(uid?: string | null): number {
   return remaining;
 }
 
+let pendingAutoVerify: { uid: string; promise: Promise<boolean> } | null = null;
+
+/**
+ * Automatically verifies the signed-in member's email on the server (email/password and OAuth
+ * sign-ups), then refreshes the local user and ID token so the new claim takes effect at once.
+ * Safe to call often: concurrent calls share one request and already-verified users are skipped.
+ */
+export function autoVerifyAccountEmail(): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user?.email) return Promise.resolve(false);
+  if (user.emailVerified === true) return Promise.resolve(true);
+  if (pendingAutoVerify?.uid === user.uid) return pendingAutoVerify.promise;
+
+  const promise = (async () => {
+    try {
+      const token = await user.getIdToken();
+      const response = await fetch('/api/auth/verify-email', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) return isEmailVerified();
+      await user.reload();
+      await user.getIdToken(true);
+      notifyVerificationChanged();
+      return userEmailIsVerified(auth.currentUser ?? user);
+    } catch {
+      // Offline or endpoint unavailable: keep the provider-based fallback in sync with the rules.
+      return isEmailVerified();
+    }
+  })().finally(() => {
+    if (pendingAutoVerify?.promise === promise) pendingAutoVerify = null;
+  });
+
+  pendingAutoVerify = { uid: user.uid, promise };
+  return promise;
+}
+
 export async function refreshEmailVerification(): Promise<{ verified: boolean; error?: string }> {
   const user = auth.currentUser;
   if (!user) return { verified: false, error: 'Sign in required.' };
@@ -68,7 +119,7 @@ export async function refreshEmailVerification(): Promise<{ verified: boolean; e
     await user.getIdToken(true);
     const fresh = auth.currentUser ?? user;
     notifyVerificationChanged();
-    return { verified: fresh.emailVerified === true };
+    return { verified: userEmailIsVerified(fresh) };
   } catch {
     return { verified: false, error: 'Could not check your verification status. Try again.' };
   }
@@ -78,7 +129,7 @@ export async function resendVerificationEmail(): Promise<{ ok: boolean; error?: 
   const user = auth.currentUser;
   if (!user) return { ok: false, error: 'Sign in required.' };
   if (!user.email) return { ok: false, error: 'Add an email address to your account first.' };
-  if (user.emailVerified) {
+  if (userEmailIsVerified(user)) {
     notifyVerificationChanged();
     return { ok: true };
   }

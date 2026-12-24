@@ -40,10 +40,19 @@ service cloud.firestore {
     }
 
     // Soft gate: posting, commenting and messaging require a verified email. The claim is refreshed
-    // after the member verifies (see features/auth/verification.ts). GitHub/Google sign-ins that
-    // share a verified email carry this claim automatically.
+    // after the member verifies (see features/auth/verification.ts). Google/GitHub sign-ins that
+    // share an email are trusted even when Firebase omits `email_verified` from the token; this
+    // mirrors `userEmailIsVerified()` on the client.
+    function hasTrustedEmailProvider() {
+      let token = request.auth.token;
+      let identities = token.get('firebase', {}).get('identities', {});
+      return token.get('email', '') != '' &&
+             ('google.com' in identities || 'github.com' in identities);
+    }
+
     function isEmailVerified() {
-      return isAuthenticated() && request.auth.token.email_verified == true;
+      return isAuthenticated() &&
+             (request.auth.token.get('email_verified', false) == true || hasTrustedEmailProvider());
     }
 
     function incoming() {

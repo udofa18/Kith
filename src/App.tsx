@@ -80,7 +80,7 @@ import LiveSessionWrapper from './LiveSessionWrapper';
 import { usePresence } from './features/messages/usePresence';
 import { useNotificationStream } from './hooks/useNotificationStream';
 import EmailVerificationBanner from './components/EmailVerificationBanner';
-import { notifyVerificationChanged } from './features/auth/verification';
+import { autoVerifyAccountEmail, notifyVerificationChanged } from './features/auth/verification';
 
 function CommunityRedirect() {
   const { communityId } = useParams();
@@ -353,6 +353,8 @@ export default function App() {
     const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
       notifyVerificationChanged();
       if (user) {
+        // Accounts created before automatic verification existed get verified on their next load.
+        if (user.email && !user.emailVerified) void autoVerifyAccountEmail();
         // Start reminders
         reminderService.start();
         prefetchFeedExperienceData(user.uid);

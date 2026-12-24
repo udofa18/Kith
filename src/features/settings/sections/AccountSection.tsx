@@ -221,9 +221,9 @@ export default function AccountSection({ settings, update, profile, updateProfil
         )}
 
         <SettingNote tone="info">
-          GitHub accounts are verified automatically when GitHub shares a verified email. Email and password accounts
-          verify through the link Firebase sends to the address above. To use a different address, add another
-          sign-in provider that carries it.
+          Google and GitHub accounts with an email are verified automatically. Email and password accounts are
+          verified automatically when they sign up or sign in. To use a different address, add another sign-in
+          provider that carries it.
         </SettingNote>
       </SettingsSection>
 

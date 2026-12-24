@@ -17,6 +17,7 @@ import {
 } from 'firebase/auth';
 import { doc, updateDoc } from 'firebase/firestore';
 import { auth, db, googleProvider, githubProvider } from '../firebase';
+import { autoVerifyAccountEmail } from '../features/auth/verification';
 import { usersRepository } from '../services/db/usersRepository';
 import {
   disconnectGithubProfile,
@@ -57,6 +58,7 @@ export class AuthService {
     try {
       const result = await signInWithPopup(auth, provider);
       await this.syncUser(result.user);
+      await autoVerifyAccountEmail();
       // GitHub sign-in carries a fresh OAuth token; use it once to refresh the profile stats.
       if (provider.providerId === 'github.com') {
         const accessToken = GithubAuthProvider.credentialFromResult(result)?.accessToken;
@@ -85,14 +87,17 @@ export class AuthService {
   static async signupWithEmail(email: string, pass: string, name: string) {
     const result = await createUserWithEmailAndPassword(auth, email, pass);
     await updateProfile(result.user, { displayName: name });
-    await sendEmailVerification(result.user);
     await this.syncUser(result.user);
+    const verified = await autoVerifyAccountEmail();
+    // Only fall back to an inbox link if automatic verification could not reach the server.
+    if (!verified) await sendEmailVerification(result.user).catch(() => undefined);
     return result.user;
   }
 
   static async loginWithEmail(email: string, pass: string) {
     const result = await signInWithEmailAndPassword(auth, email, pass);
     await this.syncUser(result.user);
+    await autoVerifyAccountEmail();
     return result.user;
   }
 
