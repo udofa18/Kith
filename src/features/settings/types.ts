@@ -54,6 +54,14 @@ export interface Settings {
       badges: boolean;
       xp: boolean;
       streak: boolean;
+      /** Show the GitHub stats card on the public profile. */
+      github: boolean;
+      /** Which stats appear inside the GitHub card. */
+      githubDetails: {
+        stars: boolean;
+        repos: boolean;
+        languages: boolean;
+      };
     };
     availableForWork: boolean;
   };

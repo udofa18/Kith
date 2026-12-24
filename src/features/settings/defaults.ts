@@ -27,6 +27,12 @@ export const DEFAULT_SETTINGS: Settings = {
       badges: true,
       xp: true,
       streak: true,
+      github: true,
+      githubDetails: {
+        stars: true,
+        repos: true,
+        languages: true,
+      },
     },
     availableForWork: false,
   },

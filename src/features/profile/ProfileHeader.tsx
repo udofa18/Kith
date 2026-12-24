@@ -25,6 +25,7 @@ import { displayName, photoOf, toDate, uploadBanner, type Profile, type Relation
 import type { CreatorStorefront } from '../../lib/studio';
 import FollowButton from './FollowButton';
 import FollowListDialog, { type FollowListKind } from './FollowListDialog';
+import GithubCard from './GithubCard';
 
 const compact = (n: number) => Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(n);
 
@@ -67,6 +68,8 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing, 
   const canSeeFollowing = audienceAllowed(u.settings?.profile?.showFollowing);
   const canMessage = canMessageTarget(u, { viewerFollows, viewerIsFollowed: followsViewer });
   const showcase = u.settings?.profile?.showShowcase;
+  const githubVisible = showcase?.github !== false;
+  const githubDetails = showcase?.githubDetails;
   const showXp = showcase?.xp !== false;
   const showStreak = showcase?.streak !== false;
   const availableForWork = Boolean(u.settings?.profile?.availableForWork ?? u.availableForWork);
@@ -333,6 +336,16 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing, 
             </span>
           )}
         </div>
+
+        {githubVisible && (
+          <GithubCard
+            uid={id}
+            isMe={isMe}
+            showStars={githubDetails?.stars !== false}
+            showRepos={githubDetails?.repos !== false}
+            showLanguages={githubDetails?.languages !== false}
+          />
+        )}
 
         {relationship && relationship.mutualCount > 0 && (
           <button onClick={() => setList('followers')} className="mt-3 flex items-center gap-2 text-[13px] text-black/55 dark:text-white/55 hover:underline text-left">

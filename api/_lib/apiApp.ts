@@ -48,6 +48,7 @@ import {
   reconcileCommunityMemberships,
 } from './communityBilling.js';
 import { ensureFirebaseRoleClaim } from './authClaims.js';
+import { registerGithubRoutes } from './github.js';
 import { firebaseApp } from './firebaseApp.js';
 import {
   handleAttachFeedMedia,
@@ -197,6 +198,9 @@ export function createApiApp() {
     const { status, body } = await ensureFirebaseRoleClaim(req.headers.authorization);
     res.status(status).json(body);
   });
+
+  // GitHub stats for member profiles (see api/_lib/github.ts).
+  registerGithubRoutes(app);
 
   // Feed image validation, variant generation and retry.
   app.post('/api/media/feed/process', async (req, res) => {

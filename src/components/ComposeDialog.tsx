@@ -6,6 +6,7 @@ import { PenLine, X } from 'lucide-react';
 import PostEditor from './PostEditor';
 import ConfirmModal from './ConfirmModal';
 import { usePostQueue } from '../features/compose/PostQueueContext';
+import { requireVerifiedEmail } from '../features/auth/verification';
 
 /**
  * Floating "create post" button plus the dialog it opens.
@@ -30,7 +31,9 @@ export default function ComposeFab({ hidden = false }: { hidden?: boolean }) {
             initial={{ scale: 0.8, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
             exit={{ scale: 0.8, opacity: 0 }}
-            onClick={() => openCompose()}
+            onClick={() => {
+              if (requireVerifiedEmail('create a post')) openCompose();
+            }}
             aria-label="Create post"
             title="Create post"
             className="fixed bottom-[calc(4.9rem+env(safe-area-inset-bottom))] right-4 md:bottom-6 md:right-6 z-40 w-14 h-14 rounded-full bg-primary text-white shadow-lg shadow-primary/30 flex items-center justify-center hover:bg-primary/90 active:scale-95 transition"

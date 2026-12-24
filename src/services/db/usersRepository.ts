@@ -59,7 +59,9 @@ export class UsersRepository {
 
     const firestoreData = existing
       ? {
-          email: user.email || user.providerData?.[0]?.email || existing.email || null,
+          // Keep the stored email stable: rules do not let a member replace it, and a GitHub
+          // account that later adds an email keeps the original (possibly empty) value.
+          email: existing.email ?? null,
           displayName: user.displayName || user.providerData?.[0]?.displayName || existing.displayName || null,
           photoURL: user.photoURL || user.providerData?.[0]?.photoURL || existing.photoURL || null,
           providers,

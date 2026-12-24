@@ -39,6 +39,7 @@ import {
 } from '../lib/productSync';
 import { formatPrice, PAYMENT_CURRENCY, PLATFORM_FEE_PERCENT, computePlatformFeeCents, toMinorUnits, type CheckoutCurrency } from '../lib/payments';
 import { deleteStudioProduct } from '../lib/studio';
+import { requireVerifiedEmail } from '../features/auth/verification';
 import PublishChecklist, { type PublishCheckItem } from '../features/studio/PublishChecklist';
 import { cn } from '../lib/cn';
 
@@ -675,6 +676,7 @@ export default function ProductEditor() {
 
   const save = async (mode: 'draft' | 'publish' | 'keep', options: { silent?: boolean } = {}) => {
     if (!uid || !auth.currentUser) return null;
+    if (mode === 'publish' && !requireVerifiedEmail('publish a product')) return null;
     const titleErr = validateStep(0);
     if (titleErr) {
       setStep(0);

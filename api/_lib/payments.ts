@@ -26,7 +26,7 @@ import { createHash, randomUUID } from 'crypto';
 import Stripe from 'stripe';
 import { FieldValue } from 'firebase-admin/firestore';
 import { supabaseAdmin } from './supabaseAdmin.js';
-import { firebaseApp, firestoreAdmin, uidFromAuthHeader } from './firebaseApp.js';
+import { callerFromAuthHeader, firebaseApp, firestoreAdmin, uidFromAuthHeader } from './firebaseApp.js';
 import * as paystack from './paystack.js';
 import { PaystackError } from './paystack.js';
 import * as stripeApi from './stripe.js';
@@ -3772,8 +3772,10 @@ export async function getCreatorBalance(authorization?: string): Promise<Payment
  * Paystack accepts but has not completed yet stays `pending` and is settled by the transfer webhook.
  */
 export async function requestWithdrawal(body: any, authorization?: string): Promise<PaymentResult> {
-  const uid = await uidFromAuthHeader(authorization);
-  if (!uid) return fail(401, 'Sign in required');
+  const caller = await callerFromAuthHeader(authorization);
+  if (!caller) return fail(401, 'Sign in required');
+  if (!caller.emailVerified) return fail(403, 'Verify your email address before requesting a payout');
+  const uid = caller.uid;
   if (PAYOUTS_COMING_SOON) return fail(503, PAYOUTS_COMING_SOON_MESSAGE);
 
   const currency = (typeof body?.currency === 'string' ? body.currency.toUpperCase() : 'NGN') as 'NGN' | 'USD';

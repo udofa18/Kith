@@ -26,6 +26,7 @@ import AnimatedEmojiPicker from './AnimatedEmojiPicker';
 import AnimatedEmojiRenderer, { isSoloEmoji } from './AnimatedEmojiRenderer';
 import SafeAnimatedEmoji from './SafeAnimatedEmoji';
 import { playNotificationSound } from '../lib/sounds';
+import { requireVerifiedEmail } from '../features/auth/verification';
 import { CHANNEL_TYPES } from '../lib/channelTypes';
 import PollCard from './chat/PollCard';
 import { createNotification } from '../lib/notifications';
@@ -660,6 +661,7 @@ export default function ChannelView({
     e?.preventDefault();
     const contentToSend = directContent !== undefined ? directContent : newMessage;
     if ((!contentToSend.trim() && attachments.length === 0 && !pollData) || !auth.currentUser) return;
+    if (!requireVerifiedEmail('send messages')) return;
 
     const messageContent = contentToSend;
     const messageAttachments = [...attachments];

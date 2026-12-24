@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { doc, onSnapshot } from 'firebase/firestore';
 import {
   Camera,
   Check,
@@ -8,10 +9,18 @@ import {
   Instagram,
   Linkedin,
   Loader2,
+  RefreshCw,
+  Unlink,
   UserRound,
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
-import { auth } from '../../../firebase';
+import { auth, db } from '../../../firebase';
+import { AuthService } from '../../../lib/auth-service';
+import {
+  refreshGithubProfile,
+  setGithubProfileVisibility,
+  type GithubProfile,
+} from '../../profile/github';
 import { getDownloadURL, ref, uploadBytesResumable } from '../../../lib/storage';
 import { usersRepository } from '../../../services/db/usersRepository';
 import { Button } from '../../../components/ui/Button';
@@ -43,6 +52,30 @@ const normalizeUrl = (value: string) => {
   return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
 };
 
+const githubError = (error: any): string => {
+  switch (error?.code) {
+    case 'auth/credential-already-in-use':
+      return 'This GitHub account is already connected to another Kith account.';
+    case 'auth/email-already-in-use':
+      return 'The email on that GitHub account is already used by another Kith account.';
+    case 'auth/account-exists-with-different-credential':
+      return 'An account with that GitHub email already exists. Sign in with your existing method, then connect GitHub.';
+    case 'auth/provider-already-linked':
+      return 'GitHub is already connected to this account.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'GitHub connection was cancelled.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the GitHub window. Allow pop-ups and try again.';
+    case 'auth/requires-recent-login':
+      return 'Sign in again, then retry GitHub.';
+    case 'auth/network-request-failed':
+      return 'Network error. Check your connection and try again.';
+    default:
+      return error?.message || 'GitHub request failed. Try again.';
+  }
+};
+
 export default function ProfileSection({ settings, update, profile, updateProfile, onNavigate }: SectionProps) {
   const uid = auth.currentUser?.uid;
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -61,6 +94,22 @@ export default function ProfileSection({ settings, update, profile, updateProfil
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [github, setGithub] = useState<GithubProfile | null>(null);
+  const [githubLoading, setGithubLoading] = useState(true);
+  const [githubBusy, setGithubBusy] = useState<'connect' | 'refresh' | 'disconnect' | null>(null);
+
+  useEffect(() => {
+    if (!uid) return;
+    setGithubLoading(true);
+    return onSnapshot(
+      doc(db, 'githubProfiles', uid),
+      (snapshot) => {
+        setGithub(snapshot.exists() ? (snapshot.data() as GithubProfile) : null);
+        setGithubLoading(false);
+      },
+      () => setGithubLoading(false),
+    );
+  }, [uid]);
 
   useEffect(() => {
     if (!profile) return;
@@ -79,6 +128,97 @@ export default function ProfileSection({ settings, update, profile, updateProfil
   const avatar = profile?.profileImage?.trim() ? profile.profileImage : avatarFallback(uid);
   const visibility = settings.profile.visibility;
   const showcase = settings.profile.showShowcase;
+  const providers = Array.from(
+    new Set<string>([
+      ...(Array.isArray(profile?.providers) ? (profile.providers as string[]) : []),
+      ...(auth.currentUser?.providerData ?? []).map((entry) => entry.providerId),
+    ]),
+  );
+  const githubLinked = !!github || providers.includes('github.com');
+  const canUnlinkGithub = providers.some((id) => id !== 'github.com');
+  const githubOn = showcase.github !== false;
+
+  const connectGithub = async () => {
+    setGithubBusy('connect');
+    try {
+      const profileData = await AuthService.connectGithub(githubOn);
+      setGithub(profileData);
+      toast.success('GitHub connected');
+    } catch (connectError: any) {
+      toast.error(githubError(connectError));
+    } finally {
+      setGithubBusy(null);
+    }
+  };
+
+  const refreshGithub = async () => {
+    setGithubBusy('refresh');
+    try {
+      if (!github) {
+        // Linked earlier (or the first sync failed) but no stats document yet: re-auth for a fresh
+        // token and sync once. Later refreshes are throttled public API reads.
+        const profileData = await AuthService.syncGithubWithReauth(githubOn);
+        setGithub(profileData);
+        toast.success('GitHub stats updated');
+      } else {
+        const result = await refreshGithubProfile();
+        setGithub(result.profile);
+        toast.success(result.throttled ? 'GitHub stats are already up to date' : 'GitHub stats refreshed');
+      }
+    } catch (refreshError: any) {
+      toast.error(githubError(refreshError));
+    } finally {
+      setGithubBusy(null);
+    }
+  };
+
+  const disconnectGithub = async () => {
+    setGithubBusy('disconnect');
+    try {
+      await AuthService.disconnectGithub();
+      setGithub(null);
+      toast.success('GitHub disconnected');
+    } catch (disconnectError: any) {
+      toast.error(githubError(disconnectError));
+    } finally {
+      setGithubBusy(null);
+    }
+  };
+
+  /**
+   * Visibility is enforced by the `visible` flag on the stats document, so flip that first and
+   * only then update the showcase setting. If the document write fails, the setting stays as-is.
+   */
+  const setGithubVisible = async (visible: boolean) => {
+    if (github && uid) {
+      try {
+        await setGithubProfileVisibility(uid, visible);
+        setGithub((current) => (current ? { ...current, visible } : current));
+      } catch {
+        toast.error("Couldn't update GitHub visibility. Try again.");
+        return;
+      }
+    }
+    update((current) => ({
+      ...current,
+      profile: {
+        ...current.profile,
+        showShowcase: { ...current.profile.showShowcase, github: visible },
+      },
+    }));
+  };
+
+  const setGithubDetail = (key: 'stars' | 'repos' | 'languages', value: boolean) =>
+    update((current) => ({
+      ...current,
+      profile: {
+        ...current.profile,
+        showShowcase: {
+          ...current.profile.showShowcase,
+          githubDetails: { ...current.profile.showShowcase.githubDetails, [key]: value },
+        },
+      },
+    }));
 
   const toggleShowcase = (key: keyof typeof showcase) =>
     update((current) => ({
@@ -467,6 +607,137 @@ export default function ProfileSection({ settings, update, profile, updateProfil
             label="Available for work"
           />
         </SettingRow>
+      </SettingsSection>
+
+      <SettingsSection
+        title="GitHub"
+        description="Connect GitHub to show your stars, public repos and top languages on your profile."
+      >
+        <div className="py-5">
+          {!githubLinked && githubLoading ? (
+            <div className="h-14 animate-pulse rounded-control bg-muted" />
+          ) : githubLinked ? (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-control bg-muted text-foreground">
+                  {github?.avatarUrl ? (
+                    <img src={github.avatarUrl} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+                  ) : (
+                    <Github size={20} />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-semibold">{github ? `@${github.login}` : 'GitHub connected'}</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {github?.syncedAt
+                      ? `Stats updated ${new Date(github.syncedAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`
+                      : githubLoading
+                        ? 'Loading your GitHub stats…'
+                        : 'No stats yet. Refresh to fetch them.'}
+                    {github?.truncated ? ' · newest 500 public repos counted' : ''}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={refreshGithub}
+                  loading={githubBusy === 'refresh'}
+                  disabled={githubBusy !== null}
+                  leftIcon={<RefreshCw size={13} />}
+                >
+                  Refresh
+                </Button>
+                {canUnlinkGithub ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={disconnectGithub}
+                    loading={githubBusy === 'disconnect'}
+                    disabled={githubBusy !== null}
+                    leftIcon={<Unlink size={13} />}
+                  >
+                    Disconnect
+                  </Button>
+                ) : (
+                  <span className="rounded-pill border border-border px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">
+                    Sign-in method
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3">
+                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-control bg-muted text-foreground">
+                  <Github size={20} />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold">Not connected</p>
+                  <p className="text-xs text-muted-foreground">Link GitHub to pull in your public stars and repos.</p>
+                </div>
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={connectGithub}
+                loading={githubBusy === 'connect'}
+                disabled={githubBusy !== null}
+                leftIcon={<Github size={14} />}
+              >
+                Connect GitHub
+              </Button>
+            </div>
+          )}
+        </div>
+
+        {githubLinked && (
+          <>
+            <SettingRow
+              title="Show GitHub on my profile"
+              description="Turn off to hide your GitHub card from everyone. Hidden stats are not readable by other members."
+            >
+              <Switch
+                checked={githubOn}
+                onChange={(value) => void setGithubVisible(value)}
+                label="Show GitHub on profile"
+              />
+            </SettingRow>
+            {githubOn && (
+              <>
+                <Subheading>Shown on the card</Subheading>
+                <SettingRow title="Stars" description="Total stars across your public repositories.">
+                  <Switch
+                    checked={showcase.githubDetails?.stars !== false}
+                    onChange={(value) => setGithubDetail('stars', value)}
+                    label="Show stars"
+                  />
+                </SettingRow>
+                <SettingRow title="Public repos" description="How many public repositories you own.">
+                  <Switch
+                    checked={showcase.githubDetails?.repos !== false}
+                    onChange={(value) => setGithubDetail('repos', value)}
+                    label="Show public repos"
+                  />
+                </SettingRow>
+                <SettingRow title="Top languages" description="The languages you use most across your repositories.">
+                  <Switch
+                    checked={showcase.githubDetails?.languages !== false}
+                    onChange={(value) => setGithubDetail('languages', value)}
+                    label="Show top languages"
+                  />
+                </SettingRow>
+              </>
+            )}
+            {!canUnlinkGithub && (
+              <p className="px-5 pb-4 text-[11px] text-faint">
+                GitHub is your only sign-in method, so it can't be disconnected here. Hide it from your profile
+                instead — your GitHub sign-in keeps working.
+              </p>
+            )}
+          </>
+        )}
       </SettingsSection>
 
       <SettingsSection

@@ -1,11 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Check, LogOut, Mail, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Check, LogOut, Mail, RefreshCw, Send, ShieldCheck } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { signOut } from 'firebase/auth';
 import { auth } from '../../../firebase';
+import { AuthService } from '../../../lib/auth-service';
+import {
+  notifyVerificationChanged,
+  refreshEmailVerification,
+  resendVerificationEmail,
+  useEmailVerified,
+  useResendCooldown,
+} from '../../auth/verification';
 import { Button } from '../../../components/ui/Button';
-import { Field, Select } from '../../../components/ui/Input';
+import { Field, Input, Select } from '../../../components/ui/Input';
 import { SettingNote, SettingRow, SettingsSection, Switch } from '../components/controls';
 import type { SectionProps } from './types';
 
@@ -29,7 +37,62 @@ export default function AccountSection({ settings, update, profile, updateProfil
   }, [profile?.language, profile?.accountType]);
 
   const user = auth.currentUser;
-  const verified = Boolean(user?.emailVerified);
+  const verified = useEmailVerified();
+  const hasEmail = Boolean(user?.email);
+  const cooldown = useResendCooldown(user?.uid);
+  const [resending, setResending] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [addingEmail, setAddingEmail] = useState(false);
+  const [emailForm, setEmailForm] = useState({ email: '', password: '' });
+  const [emailError, setEmailError] = useState<string | null>(null);
+
+  const resendEmail = async () => {
+    setResending(true);
+    const result = await resendVerificationEmail();
+    setResending(false);
+    if (result.ok) toast.success(`Verification email sent to ${user?.email}`);
+    else toast.error(result.error || 'Could not send the verification email.');
+  };
+
+  const checkVerified = async () => {
+    setChecking(true);
+    const result = await refreshEmailVerification();
+    setChecking(false);
+    if (result.error) return toast.error(result.error);
+    if (result.verified) toast.success('Email verified');
+    else toast('Not verified yet. Open the link in your inbox, then check again.');
+  };
+
+  const addEmail = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setEmailError(null);
+    const email = emailForm.email.trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return setEmailError('Enter a valid email address.');
+    if (emailForm.password.length < 8) return setEmailError('Use at least 8 characters for your password.');
+
+    setAddingEmail(true);
+    try {
+      await AuthService.addEmailToAccount(email, emailForm.password);
+      setEmailForm({ email: '', password: '' });
+      notifyVerificationChanged();
+      toast.success('Email added. Check your inbox for the verification link.');
+    } catch (error: any) {
+      const code = error?.code;
+      if (code === 'auth/email-already-in-use' || code === 'auth/credential-already-in-use') {
+        setEmailError('That email is already used by another account.');
+      } else if (code === 'auth/invalid-email') {
+        setEmailError('Enter a valid email address.');
+      } else if (code === 'auth/weak-password') {
+        setEmailError('Use at least 8 characters for your password.');
+      } else if (code === 'auth/requires-recent-login') {
+        setEmailError('Sign in again, then add your email.');
+      } else {
+        setEmailError(error?.message || 'Could not add that email. Try again.');
+      }
+    } finally {
+      setAddingEmail(false);
+    }
+  };
 
   const saveAccount = async () => {
     setSaving(true);
@@ -61,21 +124,106 @@ export default function AccountSection({ settings, update, profile, updateProfil
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted-foreground">Email address</p>
-            <p className="truncate text-sm font-semibold text-foreground">{user?.email || 'Not set'}</p>
+            <p className="truncate text-sm font-semibold text-foreground">{user?.email || 'No email on this account'}</p>
           </div>
-          <span
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] ${
-              verified
-                ? 'border-success/40 bg-success/10 text-success'
-                : 'border-warning/40 bg-warning/10 text-warning'
-            }`}
-          >
-            <ShieldCheck size={12} />
-            {verified ? 'Verified' : 'Unverified'}
-          </span>
+          {hasEmail && (
+            <span
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] ${
+                verified
+                  ? 'border-success/40 bg-success/10 text-success'
+                  : 'border-warning/40 bg-warning/10 text-warning'
+              }`}
+            >
+              <ShieldCheck size={12} />
+              {verified ? 'Verified' : 'Unverified'}
+            </span>
+          )}
         </div>
+
+        {hasEmail && !verified && (
+          <div className="border-t border-border py-4">
+            <p className="text-sm text-muted-foreground">
+              We sent a verification link to <span className="font-medium text-foreground">{user?.email}</span>. Open
+              it, then confirm below. Until then you can browse Kith, but posting, commenting, messaging, selling and
+              payouts need a verified email.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={resendEmail}
+                loading={resending}
+                disabled={cooldown > 0 || checking}
+                leftIcon={<Send size={13} />}
+              >
+                {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend email'}
+              </Button>
+              <Button
+                size="sm"
+                onClick={checkVerified}
+                loading={checking}
+                disabled={resending}
+                leftIcon={<RefreshCw size={13} />}
+              >
+                I've verified — check again
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {hasEmail && verified && (
+          <SettingNote tone="success">
+            Your email is verified. You can post, comment, message, sell and request payouts.
+          </SettingNote>
+        )}
+
+        {!hasEmail && (
+          <div className="border-t border-border py-4">
+            <p className="text-sm text-muted-foreground">
+              {user?.providerData.some((provider) => provider.providerId === 'github.com')
+                ? "Your GitHub account didn't share an email with Kith. Add one below and we'll send a verification link."
+                : "This account doesn't have an email address yet. Add one below and we'll send a verification link."}
+            </p>
+            <form onSubmit={addEmail} className="mt-4 grid gap-4 sm:grid-cols-2">
+              <Field label="Email address">
+                <Input
+                  type="email"
+                  value={emailForm.email}
+                  onChange={(event) => setEmailForm({ ...emailForm, email: event.target.value })}
+                  placeholder="you@example.com"
+                  autoComplete="email"
+                />
+              </Field>
+              <Field label="Password" hint="At least 8 characters. You can sign in with it too.">
+                <Input
+                  type="password"
+                  value={emailForm.password}
+                  onChange={(event) => setEmailForm({ ...emailForm, password: event.target.value })}
+                  placeholder="Choose a password"
+                  autoComplete="new-password"
+                />
+              </Field>
+              {emailError && (
+                <p
+                  role="alert"
+                  className="rounded-control border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive sm:col-span-2"
+                >
+                  {emailError}
+                </p>
+              )}
+              <div className="flex justify-end sm:col-span-2">
+                <Button type="submit" size="sm" loading={addingEmail} leftIcon={<Check size={14} />}>
+                  Add email & send link
+                </Button>
+              </div>
+            </form>
+          </div>
+        )}
+
         <SettingNote tone="info">
-          Email changes are handled by your sign-in provider. Sign in with a different provider to use another address.
+          GitHub accounts are verified automatically when GitHub shares a verified email. Email and password accounts
+          verify through the link Firebase sends to the address above. To use a different address, add another
+          sign-in provider that carries it.
         </SettingNote>
       </SettingsSection>
 

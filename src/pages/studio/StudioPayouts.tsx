@@ -22,6 +22,7 @@ import {
   type BalanceResponse,
 } from '../../lib/payments';
 import { nairaBalance } from '../../features/payouts/balance';
+import { requireVerifiedEmail } from '../../features/auth/verification';
 import PayoutSetupCard from '../../features/studio/PayoutSetupCard';
 import { Button, Field, Input, Skeleton } from '../../components/ui';
 import { cn } from '../../lib/cn';
@@ -75,6 +76,7 @@ export default function StudioPayouts() {
 
   const withdraw = async () => {
     if (!canWithdraw) return;
+    if (!requireVerifiedEmail('request a payout')) return;
     setWithdrawing(true);
     setError(null);
     try {

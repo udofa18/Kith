@@ -3,6 +3,7 @@ import EmojiPicker, { Theme } from 'emoji-picker-react';
 import { FileText, Gift, Image as ImageIcon, Paperclip, Plus, Send, Smile, Sticker, X } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import AnimatedEmojiPicker from '../../components/AnimatedEmojiPicker';
+import { requireVerifiedEmail } from '../auth/verification';
 import { MAX_ATTACHMENT_MB, type Message } from './api';
 import { fileSize } from './format';
 
@@ -73,6 +74,7 @@ export default function Composer({
 
   const submit = async () => {
     if (!canSend) return;
+    if (!requireVerifiedEmail(editing ? 'edit messages' : 'send messages')) return;
     const value = text;
     if (editing) {
       if (!value.trim()) return;
@@ -205,7 +207,7 @@ export default function Composer({
             <p className="text-sm font-semibold mb-2">Gift XP</p>
             <div className="grid grid-cols-4 gap-1.5">
               {GIFT_AMOUNTS.map(a => (
-                <button key={a} onClick={() => { setMenu('none'); onGift(a).catch(() => toast.error("Couldn't send gift")); }} className="py-2 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 text-sm font-semibold hover:bg-amber-500/20">
+                <button key={a} onClick={() => { if (!requireVerifiedEmail('send gifts')) return; setMenu('none'); onGift(a).catch(() => toast.error("Couldn't send gift")); }} className="py-2 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 text-sm font-semibold hover:bg-amber-500/20">
                   {a}
                 </button>
               ))}

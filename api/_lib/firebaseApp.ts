@@ -37,3 +37,19 @@ export async function uidFromAuthHeader(authorization?: string): Promise<string 
     return null;
   }
 }
+
+/**
+ * Like `uidFromAuthHeader`, but also reports whether the caller's email is verified.
+ * `email_verified` comes from the signed ID token; clients refresh it after verifying.
+ */
+export async function callerFromAuthHeader(
+  authorization?: string,
+): Promise<{ uid: string; emailVerified: boolean } | null> {
+  if (!authorization?.startsWith('Bearer ')) return null;
+  try {
+    const decoded = await firebaseApp().auth().verifyIdToken(authorization.slice(7));
+    return { uid: decoded.uid, emailVerified: decoded.email_verified === true };
+  } catch {
+    return null;
+  }
+}

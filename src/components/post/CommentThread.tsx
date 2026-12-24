@@ -11,6 +11,7 @@ import { auth, db, handleFirestoreError, OperationType } from '../../firebase';
 import { createNotification } from '../../lib/notifications';
 import { updateDailyStats } from '../../lib/stats';
 import { useCurrentUser } from '../../contexts/CurrentUserContext';
+import { requireVerifiedEmail } from '../../features/auth/verification';
 import { trackEngagement } from '../../features/feed/signals/tracker';
 import { searchPeople, type PersonResult } from '../../features/search/api';
 import UserHoverCard from '../UserHoverCard';
@@ -220,6 +221,7 @@ export default function CommentThread({ post, collectionName, autoFocus = false 
 
   const submit = async () => {
     if (!auth.currentUser || !uid) return toast.error('Sign in to comment');
+    if (!requireVerifiedEmail('comment')) return;
     const content = text.trim();
     if (!content || sending) return;
     setSending(true);

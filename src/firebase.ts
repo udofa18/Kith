@@ -8,6 +8,7 @@ export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const githubProvider = new GithubAuthProvider();
 githubProvider.addScope('user:email');
+githubProvider.addScope('read:user');
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('email');

@@ -39,6 +39,13 @@ service cloud.firestore {
       return isAuthenticated();
     }
 
+    // Soft gate: posting, commenting and messaging require a verified email. The claim is refreshed
+    // after the member verifies (see features/auth/verification.ts). GitHub/Google sign-ins that
+    // share a verified email carry this claim automatically.
+    function isEmailVerified() {
+      return isAuthenticated() && request.auth.token.email_verified == true;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -941,6 +948,16 @@ service cloud.firestore {
       allow read: if true;
     }
 
+    // GitHub stats shown on profiles (server-written; only the owner may flip `visible`).
+    match /githubProfiles/{userId} {
+      // `resource == null` lets viewers probe for a missing document without a permission error.
+      allow read: if resource == null || resource.data.visible == true || isOwner(userId);
+      allow update: if isOwner(userId) &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visible']) &&
+                    request.resource.data.visible is bool;
+      allow create, delete: if false;
+    }
+
     match /users/{userId} {
       allow read: if true;
       allow create: if isOwner(userId) && 
@@ -1312,7 +1329,7 @@ service cloud.firestore {
 
         match /messages/{messageId} {
           allow read: if canAccessChannel(communityId, channelId);
-          allow create: if isVerified() && (isAdmin() || (amMember(communityId) && canPostMessage(communityId, channelId))) && 
+          allow create: if isVerified() && isEmailVerified() && (isAdmin() || (amMember(communityId) && canPostMessage(communityId, channelId))) && 
                          incoming().keys().hasAll(['authorUid', 'content', 'createdAt']) && 
                          isValidChannelMessage(communityId, incoming());
           allow update: if isVerified() && (
@@ -1417,13 +1434,13 @@ service cloud.firestore {
 
     match /messages/{messageId} {
       allow read: if isAuthenticated() && (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
-      allow create: if isAuthenticated() && request.resource.data.senderId == request.auth.uid;
+      allow create: if isEmailVerified() && request.resource.data.senderId == request.auth.uid;
       allow update: if isAuthenticated() && resource.data.receiverId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
     }
 
     match /conversations/{conversationId} {
       allow read: if isAuthenticated() && (resource == null || request.auth.uid in resource.data.participants);
-      allow create: if isAuthenticated() && isValidConversation(conversationId, request.resource.data);
+      allow create: if isEmailVerified() && isValidConversation(conversationId, request.resource.data);
       allow update: if isAuthenticated() && request.auth.uid in resource.data.participants &&
                     request.resource.data.participants == resource.data.participants &&
                     request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage', 'lastMessageAt', 'lastSenderId', 'unreadCount', 'favouritedBy', 'mutedBy', 'readAt', 'typing', 'status']) &&
@@ -1432,7 +1449,7 @@ service cloud.firestore {
       match /messages/{messageId} {
         allow read: if isAuthenticated() &&
                       request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participants;
-        allow create: if isAuthenticated() &&
+        allow create: if isEmailVerified() &&
                       canSendConversationMessage(conversationId) &&
                       isValidNestedMessage(request.resource.data) &&
                       request.resource.data.conversationId == conversationId;
@@ -1451,7 +1468,7 @@ service cloud.firestore {
 
     match /posts/{postId} {
       allow read: if true;
-      allow create: if isAuthenticated() && 
+      allow create: if isEmailVerified() && 
                     request.resource.data.keys().hasAll(['authorUid', 'authorName', 'content', 'likesCount', 'commentsCount', 'createdAt']) &&
                     isValidPost(request.resource.data);
       allow update: if isAdmin() ||
@@ -1471,7 +1488,7 @@ service cloud.firestore {
 
       match /comments/{commentId} {
         allow read: if true;
-        allow create: if isAuthenticated() && 
+        allow create: if isEmailVerified() && 
                       request.resource.data.keys().hasAll(['authorUid', 'authorName', 'content', 'createdAt']) &&
                       isValidComment(request.resource.data);
         allow update: if (isAuthenticated() && resource.data.authorUid == request.auth.uid && 
@@ -1564,7 +1581,7 @@ service cloud.firestore {
 
       match /comments/{commentId} {
         allow read: if true;
-        allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+        allow create: if isEmailVerified() && request.resource.data.userId == request.auth.uid;
         allow update, delete: if isAuthenticated() && resource.data.userId == request.auth.uid;
       }
     }

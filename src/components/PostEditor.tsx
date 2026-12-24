@@ -10,6 +10,7 @@ import { suggestHashtags, detectLanguage } from '../services/geminiService';
 import EmojiPicker, { Theme } from 'emoji-picker-react';
 
 import { useCurrentUser } from '../contexts/CurrentUserContext';
+import { requireVerifiedEmail } from '../features/auth/verification';
 import { searchPeople, type PersonResult } from '../features/search/api';
 import { postCharLimit } from '../lib/postLimits';
 import Avatar from './ui/Avatar';
@@ -255,6 +256,7 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
 
   const handleSubmit = () => {
     if (!auth.currentUser || (!content.trim() && mediaFiles.length === 0 && !pollQuestion)) return;
+    if (!requireVerifiedEmail('publish a post')) return;
     if (charCount > charLimit) {
       toast.error(`Posts can be up to ${charLimit} characters.`);
       return;

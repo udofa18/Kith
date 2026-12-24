@@ -79,6 +79,8 @@ import LiveSessionModalHost from './components/live/LiveSessionModalHost';
 import LiveSessionWrapper from './LiveSessionWrapper';
 import { usePresence } from './features/messages/usePresence';
 import { useNotificationStream } from './hooks/useNotificationStream';
+import EmailVerificationBanner from './components/EmailVerificationBanner';
+import { notifyVerificationChanged } from './features/auth/verification';
 
 function CommunityRedirect() {
   const { communityId } = useParams();
@@ -266,6 +268,9 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
     !isLoginPage &&
     !isOnboardingPage &&
     !isLivePage;
+  // Unverified members see a slim banner across the signed-in app (not on public or onboarding pages).
+  const showVerificationBanner =
+    !!user && !isPublicSurface && !isLoginPage && !isOnboardingPage && !isLivePage;
 
   const queryParams = new URLSearchParams(location.search);
   // The community view keeps the open channel in the URL (?view=community&id=…&channelId=…).
@@ -285,6 +290,7 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
       {showSidebar && isDesktop && <AppSidebar user={user} />}
       <main className="min-h-0 flex-1 overflow-hidden transition-all duration-300 relative">
         <div className="h-full overflow-y-auto custom-scrollbar">
+          {showVerificationBanner && <EmailVerificationBanner />}
           {isPublicChrome ? (
             <PublicShell>
               <AppRoutes user={user} onboardingRequired={onboardingRequired} />
@@ -345,6 +351,7 @@ export default function App() {
     let unsubscribeSnapshot: (() => void) | null = null;
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
+      notifyVerificationChanged();
       if (user) {
         // Start reminders
         reminderService.start();
