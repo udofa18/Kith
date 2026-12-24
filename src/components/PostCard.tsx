@@ -142,6 +142,10 @@ export default function PostCard({ post, onPostDeleted, isDetailView = false, co
   const [mediaOverride, setMediaOverride] = useState<FeedPostMedia[] | null>(null);
   const impressionTracked = useRef(false);
   const displayMedia = (mediaOverride ?? livePost.media ?? post.media ?? []) as FeedPostMedia[];
+  const lightboxImages = useMemo(
+    () => displayMedia.filter((item) => item && item.type === 'image' && !!item.url),
+    [displayMedia],
+  );
   const isPostAuthor = !!auth.currentUser && auth.currentUser.uid === (livePost.authorUid || post.authorUid);
 
   /** Regenerates variants for one failed image, then updates the post's existing media array. */
@@ -702,7 +706,12 @@ export default function PostCard({ post, onPostDeleted, isDetailView = false, co
             ${isHighlighted ? 'bg-primary/5 border-l-2 border-l-primary' : ''}`}
         >
       {/* Image Modal - rendered through a portal at the end of the body. */}
-      <MediaLightbox item={selectedImage} onClose={() => setSelectedImage(null)} />
+      <MediaLightbox
+        current={selectedImage}
+        items={lightboxImages}
+        onNavigate={setSelectedImage}
+        onClose={() => setSelectedImage(null)}
+      />
 
       <div className="flex items-start gap-3">
         <UserHoverCard userId={post.authorUid}>
