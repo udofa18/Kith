@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { doc, onSnapshot } from 'firebase/firestore';
 import { useQuery } from '@tanstack/react-query';
 import { formatDistanceToNowStrict } from 'date-fns';
 import {
@@ -9,6 +8,8 @@ import {
 import { toast } from 'react-hot-toast';
 import { db } from '../firebase';
 import { queryKeys } from '../lib/queryClient';
+import { getUserProfile } from '../lib/firestoreCache';
+import { firestoreRead } from '../lib/firestoreMonitor';
 import { isFavourited, isMuted, type ConversationData } from '../lib/messaging';
 import { extractLinksFromMessages } from '../lib/chatMedia';
 import { fetchViewerContext } from '../features/feed/api/viewer';
@@ -51,7 +52,18 @@ export default function ChatDetailsSidebar({ me, userId, conv, exists, messages,
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [now, setNow] = useState(Date.now());
 
-  useEffect(() => onSnapshot(doc(db, 'users', userId), s => setProfile(s.exists() ? s.data() : null), () => undefined), [userId]);
+  // One-time cached profile read instead of a continuous onSnapshot listener.
+  const { data: profileData } = useQuery({
+    queryKey: queryKeys.user(userId),
+    queryFn: () => firestoreRead('chat:otherProfile', () => getUserProfile(userId)),
+    enabled: !!userId,
+    staleTime: 1000 * 60 * 5,
+  });
+
+  useEffect(() => {
+    if (profileData) setProfile(profileData);
+  }, [profileData]);
+
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(t);

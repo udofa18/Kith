@@ -3,6 +3,8 @@ import { useParams, Link, Navigate, useNavigate, useSearchParams } from 'react-r
 import { doc, getDoc, setDoc, deleteDoc, onSnapshot, collection, query, where, increment, updateDoc, limit } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { LoadingBot } from '../components/loading/LoadingBot';
+import { getUserProfile } from '../lib/firestoreCache';
+import { firestoreRead } from '../lib/firestoreMonitor';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   AlertCircle,
@@ -109,16 +111,18 @@ export default function EventDetails() {
         await updateEventStatus(data);
         setEvent(data);
 
+        // Host profile via shared cache (deduplicated across the page).
         if (data.hostId) {
-          const hostDoc = await getDoc(doc(db, 'users', data.hostId));
-          if (hostDoc.exists()) setHost({ id: hostDoc.id, ...hostDoc.data() });
+          const host = await firestoreRead(`event:host:${data.hostId}`, () => getUserProfile(data.hostId));
+          if (host) setHost({ id: data.hostId, ...host });
         }
 
+        // Co-host profiles batched through the shared cache.
         if (data.coHostIds && data.coHostIds.length > 0) {
           const coHostProfiles = await Promise.all(
             data.coHostIds.map(async (id: string) => {
-              const userDoc = await getDoc(doc(db, 'users', id));
-              return userDoc.exists() ? { id: userDoc.id, ...userDoc.data() } : null;
+              const p = await firestoreRead(`event:cohost:${id}`, () => getUserProfile(id));
+              return p ? { id, ...p } : null;
             }),
           );
           setCoHosts(coHostProfiles.filter(Boolean));
@@ -127,9 +131,9 @@ export default function EventDetails() {
         }
 
         if (data.communityId) {
-          const commDoc = await getDoc(doc(db, 'communities', data.communityId));
-          if (commDoc.exists()) {
-            setCommunity({ id: commDoc.id, ...commDoc.data() });
+          const communityData = await firestoreRead(`event:community:${data.communityId}`, () => getUserProfile(data.communityId));
+          if (communityData) {
+            setCommunity({ id: data.communityId, ...communityData });
 
             if (auth.currentUser) {
               const memberDoc = await getDoc(doc(db, 'communities', data.communityId, 'members', auth.currentUser.uid));
@@ -153,11 +157,11 @@ export default function EventDetails() {
       const participantsUnsubscribe = onSnapshot(participantsQuery, async snap => {
         const participantData = await Promise.all(
           snap.docs.map(async d => {
-            const userDoc = await getDoc(doc(db, 'users', d.id));
-            return { id: userDoc.id, ...userDoc.data() };
+            const p = await firestoreRead(`event:participant:${d.id}`, () => getUserProfile(d.id));
+            return p ? { id: d.id, ...p } : null;
           }),
         );
-        setParticipants(participantData.filter((p: any) => p.username || p.profileImage));
+        setParticipants(participantData.filter((p: any) => p?.username || p?.profileImage));
       });
 
       return () => {

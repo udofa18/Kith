@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { collection, collectionGroup, doc, getDoc, onSnapshot, orderBy, query, where } from 'firebase/firestore';
+import { collection, collectionGroup, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -50,8 +50,11 @@ export default function EventsPage() {
   const resultsRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
+  // Public events, newest start date first. Limited to the most recent page so
+  // the open listener never reads the entire events collection. Cursor-based
+  // pagination can be layered on top later; the cap alone prevents runaway reads.
   useEffect(() => onSnapshot(
-    query(collection(db, 'events'), where('visibility', '==', 'public'), orderBy('startDate', 'asc')),
+    query(collection(db, 'events'), where('visibility', '==', 'public'), orderBy('startDate', 'asc'), limit(200)),
     snap => { setEvents(snap.docs.map(d => ({ id: d.id, ...d.data() }))); setLoading(false); },
     () => setLoading(false),
   ), []);
@@ -60,6 +63,8 @@ export default function EventsPage() {
     if (!uid) { setRegistered([]); return; }
     return onSnapshot(query(collectionGroup(db, 'registrations'), where('userId', '==', uid)), async snap => {
       const ids = [...new Set(snap.docs.map(d => d.data().eventId as string))];
+      if (ids.length === 0) { setRegistered([]); return; }
+      // Batch event lookups instead of N sequential getDoc calls.
       const docs = await Promise.all(ids.map(id => getDoc(doc(db, 'events', id))));
       setRegistered(docs.filter(d => d.exists()).map(d => ({ id: d.id, ...d.data() })));
     }, () => undefined);

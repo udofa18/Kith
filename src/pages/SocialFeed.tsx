@@ -29,14 +29,18 @@ export default function SocialFeed() {
   const [activeInviteCode, setActiveInviteCode] = useState<string | null>(null);
 
   useEffect(() => {
-    // Fetch joined community IDs - Real-time is still good for membership
-    let unsubscribeMembers = () => { };
-    if (auth.currentUser) {
+    // Fetch joined community IDs. Depends on uid (string) so the listener is
+    // only re-established when the signed-in user actually changes, not on
+    // every re-render where auth.currentUser is a new object reference.
+    const uid = auth.currentUser?.uid;
+    let unsubscribeMembers: (() => void) | undefined;
+
+    if (uid) {
       setIsJoinedLoaded(false);
       setJoinedCommunityIds(new Set());
       const qMembers = query(
         collectionGroup(db, 'members'),
-        where('userId', '==', auth.currentUser.uid)
+        where('userId', '==', uid)
       );
       unsubscribeMembers = onSnapshot(qMembers, (snapshot) => {
         const ids = new Set(snapshot.docs.map(d => d.ref.parent.parent!.id));
@@ -51,9 +55,9 @@ export default function SocialFeed() {
     }
 
     return () => {
-      unsubscribeMembers();
+      unsubscribeMembers?.();
     };
-  }, [auth.currentUser]);
+  }, [auth.currentUser?.uid]);
 
   useEffect(() => {
     const inviteCode = searchParams.get('invite');

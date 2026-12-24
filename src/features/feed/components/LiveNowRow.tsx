@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { doc, getDoc } from 'firebase/firestore';
 import { ArrowUpRight, Radio, Sparkles } from 'lucide-react';
-import { db } from '../../../firebase';
+import { getUserProfile } from '../../../lib/firestoreCache';
+import { firestoreRead } from '../../../lib/firestoreMonitor';
 import { feedService } from '../../../services/feedService';
 import { queryKeys } from '../../../lib/queryClient';
 import { eventHref, liveRoomPath } from '../../../lib/eventLinks';
@@ -102,8 +102,8 @@ export default function LiveNowRow({ onGoLive }: { onGoLive?: () => void }) {
     queryFn: async () => {
       const entries = await Promise.all(
         peopleIds.map(async (id) => {
-          const snapshot = await getDoc(doc(db, 'users', id)).catch(() => null);
-          return [id, snapshot?.exists() ? snapshot.data() : null] as const;
+          const profile = await firestoreRead('live:profile', () => getUserProfile(id));
+          return [id, profile] as const;
         }),
       );
       return new Map(entries);

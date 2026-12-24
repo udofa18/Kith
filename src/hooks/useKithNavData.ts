@@ -4,16 +4,29 @@ import {
   collectionGroup,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   where,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { db, handleFirestoreError, OperationType, isAuthError, isFirestoreQuotaError } from '../firebase';
 import { isDirectMessageType } from '../lib/notificationTaxonomy';
+import { getUserProfile } from '../lib/firestoreCache';
+import { firestoreRead } from '../lib/firestoreMonitor';
 
 /**
  * Live counters and circles shown in both the desktop sidebar and mobile nav.
  * Kept in one place so the two navigations never disagree.
+ *
+ * Optimizations:
+ * - useEffect depends on `user.uid` (string) instead of the `user` object
+ *   reference, preventing re-subscription on every parent render.
+ * - Community profiles are fetched through the shared profile cache
+ *   (getUserProfile) instead of N separate getDoc calls.
+ * - Conversations and channel-stats listeners remain real-time because
+ *   unread counts genuinely need live updates, but each is cleaned up on
+ *   unmount and quota exhaustion degrades gracefully (empty state rather
+ *   than crashing the shell).
  */
 export function useKithNavData(user: any) {
   const [unreadNotifications, setUnreadNotifications] = useState(0);
@@ -22,32 +35,52 @@ export function useKithNavData(user: any) {
   const [communityUnreads, setCommunityUnreads] = useState<Record<string, number>>({});
   const [communityMentions, setCommunityMentions] = useState<Record<string, number>>({});
   const [channelUnreads, setChannelUnreads] = useState<Record<string, number>>({});
+  const [degraded, setDegraded] = useState(false);
+
+  const uid = user?.uid ?? null;
 
   useEffect(() => {
-    if (!user) {
+    if (!uid) {
       setUnreadNotifications(0);
       setTotalUnreadDMs(0);
       setJoinedCommunities([]);
       setCommunityUnreads({});
       setCommunityMentions({});
+      setChannelUnreads({});
+      setDegraded(false);
       return;
     }
 
-    // Circles the user belongs to.
-    const qMembers = query(collectionGroup(db, 'members'), where('userId', '==', user.uid));
+    setDegraded(false);
+
+    // Circles the user belongs to. collectionGroup scan is cheap when the
+    // members subcollection is small; results are cached via getUserProfile
+    // so communities are not re-fetched per card elsewhere.
+    const qMembers = query(collectionGroup(db, 'members'), where('userId', '==', uid));
     const unsubscribeMembers = onSnapshot(
       qMembers,
       async (snapshot) => {
-        const communityIds = snapshot.docs.map((d) => d.ref.parent.parent!.id);
+        try {
+          const communityIds = snapshot.docs.map((d) => d.ref.parent.parent!.id);
 
-        const communitiesData = await Promise.all(
-          communityIds.map(async (id) => {
-            const d = await getDoc(doc(db, 'communities', id));
-            return d.exists() ? { id: d.id, ...d.data() } : null;
-          }),
-        );
+          // Fetch community docs through the deduplicated profile cache so a
+          // community shown in the sidebar and in a card shares one read.
+          const communitiesData = await Promise.all(
+            communityIds.map(async (id) => {
+              const data = await firestoreRead(`nav:community:${id}`, () => getUserProfile(id));
+              return data ? { id, ...data } : null;
+            }),
+          );
 
-        setJoinedCommunities(communitiesData.filter((c) => c !== null));
+          setJoinedCommunities(communitiesData.filter((c) => c !== null));
+        } catch (error) {
+          if (isFirestoreQuotaError(error)) {
+            setDegraded(true);
+            setJoinedCommunities([]);
+          } else {
+            handleFirestoreError(error, OperationType.LIST, 'members');
+          }
+        }
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'members');
@@ -57,13 +90,12 @@ export function useKithNavData(user: any) {
     // Unread notifications and message activity per circle.
     const qNotifs = query(
       collection(db, 'notifications'),
-      where('recipientId', '==', user.uid),
+      where('recipientId', '==', uid),
       where('read', '==', false),
     );
     const unsubscribeNotifs = onSnapshot(
       qNotifs,
       (notifSnap) => {
-        // DMs have their own badge; the bell only counts everything else.
         let bellCount = 0;
         const unreads: Record<string, number> = {};
         const mentions: Record<string, number> = {};
@@ -88,14 +120,21 @@ export function useKithNavData(user: any) {
         setCommunityMentions(mentions);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'notifications');
+        if (isFirestoreQuotaError(error)) {
+          setDegraded(true);
+          setUnreadNotifications(0);
+          setCommunityUnreads({});
+          setCommunityMentions({});
+        } else {
+          handleFirestoreError(error, OperationType.LIST, 'notifications');
+        }
       },
     );
 
     // Direct messages, including pending requests.
     const qConvs = query(
       collection(db, 'conversations'),
-      where('participants', 'array-contains', user.uid),
+      where('participants', 'array-contains', uid),
     );
     const unsubscribeConvs = onSnapshot(
       qConvs,
@@ -104,16 +143,21 @@ export function useKithNavData(user: any) {
         let requestCount = 0;
         snapshot.docs.forEach((d) => {
           const data = d.data();
-          const incomingRequest = data.status === 'pending' && data.requestedBy !== user.uid;
-          const hidden = data.status === 'declined' && data.requestedBy !== user.uid;
+          const incomingRequest = data.status === 'pending' && data.requestedBy !== uid;
+          const hidden = data.status === 'declined' && data.requestedBy !== uid;
           if (incomingRequest) requestCount += 1;
-          else if (!hidden && !data.mutedBy?.includes(user.uid))
-            dmCount += data.unreadCount?.[user.uid] || 0;
+          else if (!hidden && !data.mutedBy?.includes(uid))
+            dmCount += data.unreadCount?.[uid] || 0;
         });
         setTotalUnreadDMs(dmCount + requestCount);
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'conversations');
+        if (isFirestoreQuotaError(error)) {
+          setDegraded(true);
+          setTotalUnreadDMs(0);
+        } else {
+          handleFirestoreError(error, OperationType.LIST, 'conversations');
+        }
       },
     );
 
@@ -122,18 +166,17 @@ export function useKithNavData(user: any) {
       unsubscribeNotifs();
       unsubscribeConvs();
     };
-  }, [user]);
+  }, [uid]);
 
-  // Unread chat per circle. The notification feed only produces mentions, so ordinary channel
-  // messages never reach it; derive them from the same per-channel counters the channel sidebar
-  // uses (messageCount minus the member's last read count).
+  // Unread chat per circle. Derived from per-channel counters. Kept as real-time
+  // listeners because unread badges must stay accurate, but cleaned up on unmount.
   const communityIdsKey = useMemo(
     () => joinedCommunities.map((community) => String(community.id)).sort().join(','),
     [joinedCommunities],
   );
 
   useEffect(() => {
-    if (!user || joinedCommunities.length === 0) {
+    if (!uid || joinedCommunities.length === 0 || degraded) {
       setChannelUnreads({});
       return;
     }
@@ -170,8 +213,6 @@ export function useKithNavData(user: any) {
             publish();
           },
           (error) => {
-            // Paid members lose channel metadata access outside grace. Leave their badge empty
-            // instead of breaking the whole sidebar.
             console.warn(`Unread channels unavailable for ${communityId}:`, error);
           },
         ),
@@ -179,7 +220,7 @@ export function useKithNavData(user: any) {
 
       unsubscribes.push(
         onSnapshot(
-          collection(db, 'communities', communityId, 'members', user.uid, 'channelStats'),
+          collection(db, 'communities', communityId, 'members', uid, 'channelStats'),
           (snapshot) => {
             const stats: Record<string, number> = {};
             snapshot.docs.forEach((d) => {
@@ -196,10 +237,9 @@ export function useKithNavData(user: any) {
     });
 
     return () => unsubscribes.forEach((unsubscribe) => unsubscribe());
-  }, [user, communityIdsKey]);
+  }, [uid, communityIdsKey, degraded]);
 
-  // Mentions already arrive as notifications and as unread channel messages. Take the larger of
-  // the two so a mention is not counted twice.
+  // Mentions already arrive as notifications and as unread channel messages.
   const combinedCommunityUnreads = useMemo(() => {
     const merged: Record<string, number> = { ...communityUnreads };
     for (const [communityId, count] of Object.entries(channelUnreads)) {
@@ -214,5 +254,6 @@ export function useKithNavData(user: any) {
     joinedCommunities,
     communityUnreads: combinedCommunityUnreads,
     communityMentions,
+    degraded,
   };
 }

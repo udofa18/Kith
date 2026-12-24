@@ -1,4 +1,6 @@
-import { collection, query, getDocs, getDoc, doc, orderBy, limit, Firestore } from 'firebase/firestore';
+import {
+  collection, query, getDocs, getDoc, doc, orderBy, limit, Firestore,
+} from 'firebase/firestore';
 import { db } from '../firebase';
 import { getSupabase } from '../supabase';
 import { contentRepository } from './db/postsRepository';
@@ -136,13 +138,17 @@ export class FeedService {
   }
 
   async getTopCreators(count: number = 5): Promise<any[]> {
-    return usersRepository.getTopByXp(count);
+    const result = await usersRepository.getTopByXp(count);
+    return result.items;
   }
 
-  async getCommunities(): Promise<any[]> {
-    return contentRepository.queryCollection('communities', 'communities', {
-      orderBy: { field: 'createdAt', desc: true },
-    });
+  async getCommunities(limitCount: number = 50): Promise<any[]> {
+    const snap = await getDocs(query(
+      collection(db, 'communities'),
+      orderBy('createdAt', 'desc'),
+      limit(limitCount),
+    ));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   }
 }
 

@@ -3,6 +3,7 @@ import { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { collection, query, orderBy, onSnapshot, doc, getDoc, setDoc, deleteDoc, increment, updateDoc, where, getDocs, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { getUserProfile } from '../lib/firestoreCache';
 import { ref, uploadBytes, getDownloadURL } from '../lib/storage';
 import { motion, AnimatePresence } from 'motion/react';
 import { eventHref } from '../lib/eventLinks';
@@ -360,14 +361,19 @@ export default function CommunityView({ communityId }: { communityId: string }) 
   useEffect(() => { setMobilePane(isMember ? 'nav' : 'content'); }, [isMember]);
 
   // Refresh member profiles every couple of minutes so "active" dots stay accurate.
+  // Uses the shared profile cache so a member already fetched elsewhere isn't re-read.
   const memberIds = members.map(m => m.id).join(',');
   useEffect(() => {
     if (!memberIds) return;
     const t = setInterval(async () => {
       const ids = memberIds.split(',').slice(0, 100);
-      await Promise.all(ids.map(async id => {
-        const snap = await getDoc(doc(db, 'users', id)).catch(() => null);
-        if (snap?.exists()) profileCache.current.set(id, snap.data());
+      await Promise.all(ids.map(async (id) => {
+        try {
+          const profile = await getUserProfile(id);
+          if (profile) profileCache.current.set(id, profile);
+        } catch {
+          // Ignore individual failures during background refresh.
+        }
       }));
       setMembers(prev => prev.map(m => ({ ...m, user: profileCache.current.get(m.id) ?? m.user })));
     }, 2 * 60_000);

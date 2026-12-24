@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { doc, getDoc, onSnapshot, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, addDoc, serverTimestamp, writeBatch, increment } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
+import { getUserProfile } from '../lib/firestoreCache';
 import { 
   VideoConference, 
   ControlBar, 
@@ -2504,9 +2505,13 @@ function ShareModal({ isOpen, onClose, eventId, eventTitle }: { isOpen: boolean,
       const ids = followersSnap.docs.map(d => d.id);
       if (ids.length === 0) { setItems([]); return; }
       
-      const userPromises = ids.map(id => getDoc(doc(db, 'users', id)));
-      const snaps = await Promise.all(userPromises);
-      setItems(snaps.map(s => ({ id: s.id, ...s.data() })));
+      const userProfiles = await Promise.all(
+        ids.map(async (id) => {
+          const p = await getUserProfile(id);
+          return p ? { id, ...p } : null;
+        }),
+      );
+      setItems(userProfiles.filter(Boolean));
     } catch (e) { 
       console.error(e);
       setItems([]);

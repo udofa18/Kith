@@ -166,8 +166,10 @@ export default function ArticlesPage() {
   useEffect(() => {
     const loadSidebar = async () => {
       try {
+        // Reduced from 60 to 24: enough for a representative sample of trending
+        // topics and voices without reading the entire recent article set.
         const snap = await getDocs(
-          query(collection(db, 'articles'), where('status', '==', 'published'), limit(60)),
+          query(collection(db, 'articles'), where('status', '==', 'published'), limit(24)),
         );
         const all: any[] = snap.docs.map((docSnap) => ({ id: docSnap.id, ...(docSnap.data() as Record<string, any>) }));
 

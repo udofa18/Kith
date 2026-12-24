@@ -89,7 +89,7 @@ let poolAt = 0;
 function getActivePool() {
   if (!poolPromise || Date.now() - poolAt > 5 * 60_000) {
     poolAt = Date.now();
-    poolPromise = usersRepository.getTopByXp(200).catch(() => {
+    poolPromise = usersRepository.getTopByXp(200).then(r => r.items).catch(() => {
       poolPromise = null;
       return [];
     });

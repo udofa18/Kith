@@ -24,7 +24,7 @@ interface ConnectStepProps {
 /** Top creators, ranked by how many of the chosen topics they list as skills, then by XP. */
 async function fetchCreators(uid: string, topics: string[]) {
   const wanted = new Set(topics);
-  const users = await usersRepository.getTopByXp(25);
+  const { items: users } = await usersRepository.getTopByXp(25);
   return users
     .filter(u => u.id !== uid && u.onboardingCompleted !== false)
     .map(u => ({ ...u, xp: (u.xp as number) || 0, overlap: ((u.skills as string[]) || []).filter(s => wanted.has(s)).length }))

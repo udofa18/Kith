@@ -1,4 +1,7 @@
-import { doc, getDoc, getDocs, setDoc, serverTimestamp, increment, collection, query, where, limit } from 'firebase/firestore';
+import {
+  doc, getDoc, getDocs, setDoc, serverTimestamp, increment, collection, query, where, limit,
+  startAfter, type QueryDocumentSnapshot,
+} from 'firebase/firestore';
 import { db } from '../../firebase';
 import { recordXpEvent } from '../../lib/xp';
 import { getSupabase } from '../../supabase';
@@ -186,12 +189,17 @@ export class UsersRepository {
     });
   }
 
-  async getTopByXp(limit: number): Promise<Record<string, unknown>[]> {
-    return dualRead<Record<string, unknown>[]>(
+  async getTopByXp(limit: number, cursor?: QueryDocumentSnapshot): Promise<{ items: Record<string, unknown>[]; cursor: QueryDocumentSnapshot | null }> {
+    return dualRead<{ items: Record<string, unknown>[]; cursor: QueryDocumentSnapshot | null }>(
       async () => {
-        const { getDocs, collection, query, orderBy, limit: fbLimit } = await import('firebase/firestore');
-        const snap = await getDocs(query(collection(db, 'users'), orderBy('xp', 'desc'), fbLimit(limit)));
-        return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const { getDocs, collection, query, orderBy, limit: fbLimit, startAfter } = await import('firebase/firestore');
+        const constraints: any[] = [orderBy('xp', 'desc'), fbLimit(limit)];
+        if (cursor) constraints.push(startAfter(cursor));
+        const snap = await getDocs(query(collection(db, 'users'), ...constraints));
+        return {
+          items: snap.docs.map((d) => ({ id: d.id, ...d.data() })),
+          cursor: snap.docs.length === limit ? snap.docs[snap.docs.length - 1] : null,
+        };
       },
       async () => {
         const { data, error } = await getSupabase()
@@ -200,7 +208,8 @@ export class UsersRepository {
           .order('xp', { ascending: false })
           .limit(limit);
         if (error) throw error;
-        return (data || []).map((row) => supabaseUserToApp(row as Record<string, unknown>));
+        const rows = (data || []).map((row) => supabaseUserToApp(row as Record<string, unknown>));
+        return { items: rows, cursor: null };
       },
       'users'
     );

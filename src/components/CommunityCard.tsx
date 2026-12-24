@@ -1,10 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { doc, getDoc } from 'firebase/firestore';
 import { Lock, Users, Zap } from 'lucide-react';
-import { db } from '../firebase';
 import { categoryLabel, categoryOf } from '../lib/communityCategories';
 import { feeOf, formatFee } from '../lib/communityPricing';
 import VerifiedBadge from './VerifiedBadge';
+import { getUserProfile } from '../lib/firestoreCache';
+import { firestoreRead } from '../lib/firestoreMonitor';
 
 /** Stable colour for communities without a cover or icon. */
 export function communityHue(id: string) {
@@ -34,7 +34,7 @@ export function CommunityIcon({ community, size = 48, className = '' }: { commun
 export default function CommunityCard({ community, isMember, onClick }: { community: any; isMember?: boolean; onClick: () => void }) {
   const { data: creator } = useQuery({
     queryKey: ['user-lite', community.creatorId],
-    queryFn: async () => (await getDoc(doc(db, 'users', community.creatorId))).data() ?? null,
+    queryFn: async () => firestoreRead('card:creator', () => getUserProfile(community.creatorId)),
     enabled: !!community.creatorId,
     staleTime: 10 * 60_000,
   });
@@ -71,8 +71,8 @@ export default function CommunityCard({ community, isMember, onClick }: { commun
         <h3 className="mt-2 font-bold text-[17px] leading-snug truncate group-hover:text-primary transition-colors">{community.name}</h3>
         {creator && (
           <p className="text-sm text-black/50 dark:text-white/50 truncate flex items-center gap-1">
-            by <span className="text-black/75 dark:text-white/75 font-medium truncate">{creator.displayName || creator.username}</span>
-            <VerifiedBadge verified={!!creator.verified} size={13} />
+            by <span className="text-black/75 dark:text-white/75 font-medium truncate">{(creator as any).displayName || (creator as any).username}</span>
+            <VerifiedBadge verified={!!(creator as any).verified} size={13} />
           </p>
         )}
         {community.description && (

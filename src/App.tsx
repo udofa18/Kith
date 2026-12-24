@@ -1,5 +1,5 @@
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { useEffect, useState, type ReactElement } from 'react';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from './firebase';
 import { doc, getDoc, onSnapshot } from 'firebase/firestore';
@@ -338,6 +338,7 @@ export default function App() {
   const [user, setUser] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [onboardingRequired, setOnboardingRequired] = useState(false);
+  const prevUserRef = useRef<any>(null);
   const presence = user?.settings?.activity?.presence;
   const lastActive = user?.settings?.activity?.lastActive;
   usePresence(
@@ -361,21 +362,35 @@ export default function App() {
         reminderService.start();
         prefetchFeedExperienceData(user.uid);
 
-        // Set up real-time listener for the user document
+        // Set up real-time listener for the user document. Only re-render when
+        // fields that affect the shell actually change, so a profile write
+        // (e.g. impression count) doesn't tear down every auth.currentUser
+        // dependency in the app.
         unsubscribeSnapshot = onSnapshot(doc(db, 'users', user.uid), (userDoc) => {
           const userData = userDoc.exists() ? userDoc.data() : null;
-          if (userData?.onboardingCompleted) {
-            setOnboardingRequired(false);
-          } else {
-            setOnboardingRequired(true);
-          }
-          // Merge auth user with firestore data for universal XP
-          setUser(userData ? { ...user, ...userData } : user);
+          const merged: any = userData ? { ...user, ...userData } : user;
 
-          const settings = normalizeSettings(userData);
-          applyAppearance(settings.appearance);
-          applyNotificationPreferences(settings.notifications);
-          
+          const prev = prevUserRef.current;
+          const changed =
+            !prev ||
+            prev.onboardingCompleted !== merged.onboardingCompleted ||
+            prev.settings !== merged.settings ||
+            prev.displayName !== merged.displayName ||
+            prev.photoURL !== merged.photoURL;
+
+          if (changed) {
+            prevUserRef.current = merged;
+            if (merged.onboardingCompleted) {
+              setOnboardingRequired(false);
+            } else {
+              setOnboardingRequired(true);
+            }
+            setUser(merged);
+
+            const settings = normalizeSettings(userData);
+            applyAppearance(settings.appearance);
+            applyNotificationPreferences(settings.notifications);
+          }
           setLoading(false);
         }, (error) => {
           console.error("User doc listener error:", error);

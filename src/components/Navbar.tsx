@@ -13,23 +13,26 @@ export default function Navbar({ user }: { user: any }) {
   const [unreadNotifications, setUnreadNotifications] = useState(0);
 
   useEffect(() => {
-    if (!user) {
+    const uid = user?.uid ?? null;
+    let unsubscribe: (() => void) | undefined;
+
+    if (uid) {
+      const q = query(
+        collection(db, 'notifications'),
+        where('recipientId', '==', uid),
+        where('read', '==', false)
+      );
+      unsubscribe = onSnapshot(q, (snapshot) => {
+        setUnreadNotifications(snapshot.size);
+      });
+    } else {
       setUnreadNotifications(0);
-      return;
     }
 
-    const q = query(
-      collection(db, 'notifications'),
-      where('recipientId', '==', user.uid),
-      where('read', '==', false)
-    );
-
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setUnreadNotifications(snapshot.size);
-    });
-
-    return () => unsubscribe();
-  }, [user]);
+    return () => {
+      unsubscribe?.();
+    };
+  }, [user?.uid]);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();

@@ -6,6 +6,8 @@ import { auth, db } from '../firebase';
 import Avatar from './ui/Avatar';
 import { LoadingBot } from './loading/LoadingBot';
 import VerifiedBadge from './VerifiedBadge';
+import { getUserProfile } from '../lib/firestoreCache';
+import { firestoreRead } from '../lib/firestoreMonitor';
 
 interface Entry { id: string; xp: number; role: string; user: any }
 
@@ -48,8 +50,8 @@ export default function CommunityLeaderboard({ communityId }: { communityId: str
       try {
         const snap = await getDocs(query(collection(db, 'communities', communityId, 'members'), orderBy('xp', 'desc'), limit(TOP)));
         const rows = await Promise.all(snap.docs.map(async d => {
-          const u = await getDoc(doc(db, 'users', d.id)).catch(() => null);
-          return { id: d.id, xp: Number(d.data().xp) || 0, role: d.data().role || 'member', user: u?.exists() ? u.data() : null } as Entry;
+          const user = await firestoreRead('leaderboard:profile', () => getUserProfile(d.id));
+          return { id: d.id, xp: Number(d.data().xp) || 0, role: d.data().role || 'member', user } as Entry;
         }));
         if (cancelled) return;
         setEntries(rows);

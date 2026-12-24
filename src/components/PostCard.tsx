@@ -238,42 +238,58 @@ export default function PostCard({ post, onPostDeleted, isDetailView = false, co
   useEffect(() => {
     if (!post.authorUid || !auth.currentUser || !seen) return;
 
-    // Check if following
-    const followRef = doc(db, 'users', auth.currentUser.uid, 'following', post.authorUid);
-    getDoc(followRef).then(doc => setIsFollowing(doc.exists())).catch(() => setIsFollowing(false));
+    const uid = auth.currentUser.uid;
 
-    // Check if liked
-    const likeRef = doc(db, collectionName, post.id, 'likes', auth.currentUser.uid);
-    getDoc(likeRef).then(doc => setLiked(doc.exists())).catch(() => setLiked(false));
+    // All interaction checks fire in parallel via Promise.all. Each is a
+    // single-document read; together they are the per-card read cost.
+    void (async () => {
+      try {
+        const [
+          followSnap,
+          likeSnap,
+          bookmarkSnap,
+          notifSnap,
+          repostSnap,
+        ] = await Promise.all([
+          getDoc(doc(db, 'users', uid, 'following', post.authorUid)),
+          getDoc(doc(db, collectionName, post.id, 'likes', uid)),
+          getDoc(doc(db, 'users', uid, 'bookmarks', post.id)),
+          getDoc(doc(db, 'users', uid, 'notificationPrefs', post.authorUid)),
+          getDoc(doc(db, 'users', uid, 'reposts', post.id)),
+        ]);
 
-    if (post.poll?.voters?.includes(auth.currentUser.uid)) {
-      setVoted(true);
-    }
+        setIsFollowing(followSnap.exists());
+        setLiked(likeSnap.exists());
+        setBookmarked(bookmarkSnap.exists());
+        setNotificationsOn(notifSnap.exists());
+        setReposted(repostSnap.exists());
+      } catch {
+        setIsFollowing(false);
+        setLiked(false);
+        setBookmarked(false);
+        setNotificationsOn(false);
+        setReposted(false);
+      }
 
-    // Check if bookmarked
-    const bookmarkRef = doc(db, 'users', auth.currentUser.uid, 'bookmarks', post.id);
-    getDoc(bookmarkRef).then(doc => setBookmarked(doc.exists()));
+      if (post.poll?.voters?.includes(uid)) {
+        setVoted(true);
+      }
 
-    // Check notification preference
-    const notifRef = doc(db, 'users', auth.currentUser.uid, 'notificationPrefs', post.authorUid);
-    getDoc(notifRef).then(doc => setNotificationsOn(doc.exists()));
-
-    // Check if reposted
-    const repostRef = doc(db, 'users', auth.currentUser.uid, 'reposts', post.id);
-    getDoc(repostRef).then(doc => setReposted(doc.exists()));
-
-    // Fetch original post if it's a repost or quote
-    if (post.type === 'repost' || post.originalPostId) {
-      setLoadingOriginal(true);
-      getDoc(doc(db, 'posts', post.originalPostId)).then(docSnap => {
-        if (docSnap.exists()) {
-          setOriginalPost({ id: docSnap.id, ...docSnap.data() });
+      // Fetch original post if it's a repost or quote.
+      if (post.type === 'repost' || post.originalPostId) {
+        setLoadingOriginal(true);
+        try {
+          const docSnap = await getDoc(doc(db, 'posts', post.originalPostId));
+          if (docSnap.exists()) {
+            setOriginalPost({ id: docSnap.id, ...docSnap.data() });
+          }
+        } finally {
+          setLoadingOriginal(false);
         }
-        setLoadingOriginal(false);
-      });
-    }
+      }
+    })();
 
-  }, [post.authorUid, post.id, auth.currentUser?.uid, seen]);
+  }, [post.authorUid, post.id, auth.currentUser?.uid, seen, collectionName]);
 
   const handleFollow = async () => {
     if (!auth.currentUser) {
