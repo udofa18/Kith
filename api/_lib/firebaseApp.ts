@@ -50,7 +50,9 @@ export async function callerFromAuthHeader(
     const decoded = await firebaseApp().auth().verifyIdToken(authorization.slice(7));
     const identities = decoded.firebase?.identities ?? {};
     const trustedProvider = Boolean(decoded.email) && (
-      Array.isArray(identities['google.com']) || Array.isArray(identities['github.com'])
+      Array.isArray(identities['google.com']) ||
+      Array.isArray(identities['github.com']) ||
+      Array.isArray(identities['email'])
     );
     return { uid: decoded.uid, emailVerified: decoded.email_verified === true || trustedProvider };
   } catch {

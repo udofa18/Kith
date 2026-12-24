@@ -75,7 +75,7 @@ export default function AccountSection({ settings, update, profile, updateProfil
       await AuthService.addEmailToAccount(email, emailForm.password);
       setEmailForm({ email: '', password: '' });
       notifyVerificationChanged();
-      toast.success('Email added. Check your inbox for the verification link.');
+      toast.success('Email added.');
     } catch (error: any) {
       const code = error?.code;
       if (code === 'auth/email-already-in-use' || code === 'auth/credential-already-in-use') {

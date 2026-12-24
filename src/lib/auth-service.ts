@@ -8,7 +8,6 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updateProfile,
-  sendEmailVerification,
   EmailAuthProvider,
   AuthProvider,
   AuthCredential,
@@ -88,9 +87,8 @@ export class AuthService {
     const result = await createUserWithEmailAndPassword(auth, email, pass);
     await updateProfile(result.user, { displayName: name });
     await this.syncUser(result.user);
-    const verified = await autoVerifyAccountEmail();
-    // Only fall back to an inbox link if automatic verification could not reach the server.
-    if (!verified) await sendEmailVerification(result.user).catch(() => undefined);
+    // Email/password accounts are verified automatically — no inbox link step.
+    await autoVerifyAccountEmail();
     return result.user;
   }
 
@@ -194,14 +192,13 @@ export class AuthService {
 
   /**
    * Adds an email + password sign-in to an account created without an email (e.g. a GitHub
-   * account that shares no email) and sends the verification link.
+   * account that shares no email). The new email is verified automatically.
    */
   static async addEmailToAccount(email: string, password: string) {
     const user = auth.currentUser;
     if (!user) throw new Error('Sign in required');
 
     const linked = await linkWithCredential(user, EmailAuthProvider.credential(email, password));
-    await sendEmailVerification(linked.user);
     await linked.user.getIdToken(true);
 
     // The stored email may be null, which the user-document rules do not allow the client to
@@ -210,6 +207,7 @@ export class AuthService {
       providers: linked.user.providerData.map((entry) => entry.providerId),
       updatedAt: new Date().toISOString(),
     });
+    await autoVerifyAccountEmail();
     return linked.user;
   }
 

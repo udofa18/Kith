@@ -14,11 +14,12 @@ export const RESEND_COOLDOWN_MS = 60_000;
 const cooldownKey = (uid: string) => `kith:verify-email-sent:${uid}`;
 
 /**
- * OAuth providers that only hand Firebase an email address after verifying it. Firebase does not
- * always set `emailVerified` on the user record / ID token for these providers, so they are
- * treated as verified when they carry an email. This matches the `isEmailVerified()` rule.
+ * Sign-in methods whose email is trusted automatically: Google/GitHub verify the address with the
+ * provider, and email/password accounts are treated as verified at sign-up (no inbox link step).
+ * Firebase does not always set `emailVerified` on the user record / ID token for these, so they
+ * count as verified whenever they carry an email. This matches the `isEmailVerified()` rule.
  */
-const TRUSTED_EMAIL_PROVIDERS = new Set(['google.com', 'github.com']);
+const TRUSTED_EMAIL_PROVIDERS = new Set(['google.com', 'github.com', 'password']);
 
 export function userEmailIsVerified(user: Pick<User, 'email' | 'emailVerified' | 'providerData'> | null | undefined): boolean {
   if (!user) return false;
