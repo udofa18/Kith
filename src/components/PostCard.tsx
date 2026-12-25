@@ -23,6 +23,7 @@ import LivePeek from './live/LivePeek';
 import PostMedia from './post/PostMedia';
 import MediaLightbox from './post/MediaLightbox';
 import LinkPreview, { firstUrl } from './post/LinkPreview';
+import { isPostNotificationsOn } from '../lib/postNotifications';
 import { buildSearchTokens, extractHashtags, mergeTags, normalizeTag } from '../features/search/tokens';
 import CommentThread from './post/CommentThread';
 import { useInView } from '../hooks/useInView';
@@ -261,7 +262,7 @@ export default function PostCard({ post, onPostDeleted, isDetailView = false, co
         setIsFollowing(followSnap.exists());
         setLiked(likeSnap.exists());
         setBookmarked(bookmarkSnap.exists());
-        setNotificationsOn(notifSnap.exists());
+        setNotificationsOn(isPostNotificationsOn(notifSnap.exists() ? notifSnap.data() : null, followSnap.exists()));
         setReposted(repostSnap.exists());
       } catch {
         setIsFollowing(false);
@@ -298,8 +299,12 @@ export default function PostCard({ post, onPostDeleted, isDetailView = false, co
     }
     if (auth.currentUser.uid === post.authorUid) return;
     try {
+      const nowFollowing = !isFollowing;
       await (isFollowing ? unfollowUser : followUser)(auth.currentUser.uid, post.authorUid);
-      setIsFollowing(!isFollowing);
+      setIsFollowing(nowFollowing);
+      // Post notifications default to on for followers, unless explicitly muted.
+      const prefSnap = await getDoc(doc(db, 'users', auth.currentUser.uid, 'notificationPrefs', post.authorUid)).catch(() => null);
+      setNotificationsOn(isPostNotificationsOn(prefSnap?.exists() ? prefSnap.data() : null, nowFollowing));
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `users/${auth.currentUser.uid}/following`);
     }
@@ -561,9 +566,18 @@ export default function PostCard({ post, onPostDeleted, isDetailView = false, co
     const authorSubRef = doc(db, 'users', post.authorUid, 'subscribers', auth.currentUser.uid);
     try {
       if (notificationsOn) {
-        await deleteDoc(notifRef);
-        await deleteDoc(authorSubRef);
-        toast.success(`Post notifications off for ${post.authorName}`);
+        // Followers are notified by default, so muting writes a tombstone
+        // subscriber doc instead of deleting it outright.
+        await Promise.all([
+          setDoc(notifRef, { authorId: post.authorUid, authorName: post.authorName, enabled: false, updatedAt: serverTimestamp() }),
+          setDoc(authorSubRef, {
+            subscriberId: auth.currentUser.uid,
+            subscriberName: auth.currentUser.displayName || 'Anonymous',
+            muted: true,
+            updatedAt: serverTimestamp(),
+          }),
+        ]);
+        toast.success(`Post notifications muted for ${post.authorName}`);
       } else {
         const subData = { 
           subscriberId: auth.currentUser.uid,
@@ -576,6 +590,7 @@ export default function PostCard({ post, onPostDeleted, isDetailView = false, co
           enabled: true,
           createdAt: serverTimestamp() 
         });
+        // Overwrites any muted tombstone, re-enabling notifications.
         await setDoc(authorSubRef, subData);
         toast.success(`Post notifications on for ${post.authorName}`);
       }

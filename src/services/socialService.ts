@@ -47,6 +47,22 @@ export async function unfollowUser(myUid: string, targetUid: string): Promise<vo
     },
     'unfollowUser'
   );
+
+  // Followers receive post notifications by default. A mute is stored as a
+  // subscriber tombstone while following, so clear it on unfollow (an explicit
+  // subscription without the muted flag is kept). Re-following defaults to on.
+  try {
+    const subRef = doc(db, 'users', targetUid, 'subscribers', myUid);
+    const subSnap = await getDoc(subRef);
+    if (subSnap.exists() && subSnap.data()?.muted === true) {
+      await Promise.all([
+        deleteDoc(subRef),
+        deleteDoc(doc(db, 'users', myUid, 'notificationPrefs', targetUid)),
+      ]);
+    }
+  } catch {
+    /* best effort */
+  }
 }
 
 export async function getFollowingIds(uid: string): Promise<string[]> {

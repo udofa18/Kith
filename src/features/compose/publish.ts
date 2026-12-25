@@ -13,6 +13,7 @@ import { isEmailVerified } from '../auth/verification';
 import { getDownloadURL, ref, uploadBytesResumable } from '../../lib/storage';
 import { attachFeedMediaToPost, uploadFeedImage } from '../../lib/media/client';
 import { createNotification } from '../../lib/notifications';
+import { resolvePostNotificationRecipients } from '../../lib/postNotifications';
 import { updateDailyStats } from '../../lib/stats';
 import { advanceStreak, recordShipLog, type Streak } from '../shiplog/streak';
 import { awardXP } from '../../lib/xp';
@@ -344,13 +345,26 @@ async function runPostSideEffects(context: SideEffectContext): Promise<void> {
     streak,
   } = context;
 
-  // Subscribers get a new-post notification.
+  // Followers are notified by default; explicit subscribers who are not
+  // followers are too. Anyone who muted the author (a subscriber doc flagged
+  // muted) is skipped.
   try {
-    const subscribersSnap = await getDocs(collection(db, 'users', userId, 'subscribers'));
+    const [followersSnap, subscribersSnap] = await Promise.all([
+      getDocs(collection(db, 'users', userId, 'followers')),
+      getDocs(collection(db, 'users', userId, 'subscribers')),
+    ]);
+    const recipientIds = resolvePostNotificationRecipients({
+      authorId: userId,
+      followerIds: followersSnap.docs.map((doc) => doc.id),
+      subscribers: subscribersSnap.docs.map((doc) => ({
+        id: doc.id,
+        muted: doc.data()?.muted === true,
+      })),
+    });
     await Promise.allSettled(
-      subscribersSnap.docs.map((subDoc) =>
+      recipientIds.map((recipientId) =>
         createNotification({
-          recipientId: subDoc.id,
+          recipientId,
           senderId: userId,
           senderName: displayName,
           senderPhoto: photoURL,
@@ -361,7 +375,7 @@ async function runPostSideEffects(context: SideEffectContext): Promise<void> {
       ),
     );
   } catch (error) {
-    console.warn('[post] subscriber notifications failed:', error);
+    console.warn('[post] follower notifications failed:', error);
   }
 
   // The author of a quoted post is told about it.

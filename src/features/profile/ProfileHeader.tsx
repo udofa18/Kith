@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { deleteDoc, doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   Bell, BellOff, CalendarDays, Camera, Flame, Github, Link2, Linkedin, MapPin, MessageCircle, Share2, Store, Twitter, Zap,
 } from 'lucide-react';
@@ -21,6 +21,7 @@ import { activeStreak } from '../shiplog/streak';
 import { fetchUserStatuses, isSeen, type StatusGroup } from '../status/api';
 import StatusViewer from '../status/StatusViewer';
 import { canMessageTarget } from '../settings/preferences';
+import { isPostNotificationsOn } from '../../lib/postNotifications';
 import { displayName, photoOf, toDate, uploadBanner, type Profile, type Relationship } from './api';
 import type { CreatorStorefront } from '../../lib/studio';
 import FollowButton from './FollowButton';
@@ -92,11 +93,17 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing, 
     ? { uid: id, name, photo: photoOf(u), items: statuses, isMine: isMe }
     : null;
 
-  const { data: notificationsOn = false } = useQuery({
+  const { data: notifyPref = null } = useQuery({
     queryKey: ['notify-prefs', me, id],
-    queryFn: async () => (await getDoc(doc(db, 'users', me!, 'notificationPrefs', id))).exists(),
+    queryFn: async () => {
+      const snap = await getDoc(doc(db, 'users', me!, 'notificationPrefs', id));
+      return snap.exists() ? snap.data() : null;
+    },
     enabled: !!me && !isMe,
   });
+  // Followers get post notifications by default; there is no pref document
+  // until they explicitly mute or subscribe.
+  const notificationsOn = isPostNotificationsOn(notifyPref, viewerFollows);
 
   const toggleNotifications = async () => {
     if (!me) return;
@@ -104,16 +111,22 @@ export default function ProfileHeader({ profile, relationship, me, myFollowing, 
     const subRef = doc(db, 'users', id, 'subscribers', me);
     try {
       if (notificationsOn) {
-        await Promise.all([deleteDoc(prefRef), deleteDoc(subRef)]);
+        // Mute rather than just deleting: followers are on by default, so a
+        // tombstone marks this follower as opted out of post notifications.
+        await Promise.all([
+          setDoc(prefRef, { authorId: id, authorName: name, enabled: false, updatedAt: serverTimestamp() }),
+          setDoc(subRef, { subscriberId: me, subscriberName: '', muted: true, updatedAt: serverTimestamp() }),
+        ]);
         toast.success(`You won't be notified when ${name} posts`);
       } else {
         await Promise.all([
           setDoc(prefRef, { authorId: id, authorName: name, enabled: true, createdAt: serverTimestamp() }),
+          // Overwrites any muted tombstone, re-enabling notifications.
           setDoc(subRef, { subscriberId: me, subscriberName: '', createdAt: serverTimestamp() }),
         ]);
         toast.success(`You'll be notified when ${name} posts`);
       }
-      queryClient.setQueryData(['notify-prefs', me, id], !notificationsOn);
+      queryClient.setQueryData(['notify-prefs', me, id], { enabled: !notificationsOn });
     } catch {
       toast.error("Couldn't update notifications");
     }
