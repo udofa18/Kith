@@ -36,12 +36,14 @@ import { toast } from 'react-hot-toast';
 import { auth } from '../../firebase';
 import { liveRoomPath } from '../../lib/eventLinks';
 import { useDocumentPiP } from '../../hooks/useDocumentPiP';
+import { useDraggableWindow } from '../../hooks/useDraggableWindow';
 import HostTag from './HostTag';
 
 export default function FloatingLiveSession() {
   const { session, expandSession, endSession, endSessionForEveryone } = useLiveSession();
   const navigate = useNavigate();
   const room = useRoomContext();
+  const { ref: miniPlayerRef, dragging: miniPlayerDragging, style: miniPlayerStyle, dragProps: miniPlayerDragProps } = useDraggableWindow<HTMLDivElement>();
 
   const { PiPPortal } = useDocumentPiP({
     pipWindow: session.pipWindow,
@@ -96,11 +98,14 @@ export default function FloatingLiveSession() {
     );
   }
 
-  // In-app fallback: a draggable-looking mini player that keeps the room alive
+  // In-app fallback: a draggable mini player that keeps the room alive
   // on every browser, including mobile where Document PiP is unavailable.
   return (
     <div
-      className="fixed bottom-24 right-4 z-[80] w-[min(86vw,340px)] aspect-video overflow-hidden rounded-2xl border border-white/15 bg-black shadow-[0_24px_70px_-20px_rgba(0,0,0,0.85)] group"
+      ref={miniPlayerRef}
+      {...miniPlayerDragProps}
+      style={miniPlayerStyle}
+      className={`fixed bottom-24 right-4 z-[80] w-[min(86vw,340px)] aspect-video overflow-hidden rounded-2xl border border-white/15 bg-black shadow-[0_24px_70px_-20px_rgba(0,0,0,0.85)] group touch-none ${miniPlayerDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
       role="complementary"
       aria-label="Minimized live session"
     >
@@ -257,7 +262,7 @@ function MiniPlayerContent({
       {/* Settings Modal */}
       <AnimatePresence>
         {showSettings && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+          <div data-no-drag className="fixed inset-0 z-[100] flex items-center justify-center p-4">
             <motion.div 
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}

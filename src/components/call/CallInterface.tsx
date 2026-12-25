@@ -14,6 +14,7 @@ import { LoadingBot } from '../loading/LoadingBot';
 import { toast } from 'react-hot-toast';
 import { auth } from '../../firebase';
 import { otherPartyOf, useCall, type CallOutcome, type CallSession } from '../../contexts/CallContext';
+import { useDraggableWindow } from '../../hooks/useDraggableWindow';
 import Avatar from '../ui/Avatar';
 
 const RINGTONE = 'https://assets.mixkit.co/active_storage/sfx/1359/1359-preview.mp3';
@@ -517,13 +518,15 @@ function SpeakingRing({ participant, photo, seed, size }: { participant: Partici
 // ---------------------------------------------------------------- Minimised
 
 function MiniShell({ onExpand, children }: { onExpand: () => void; children: React.ReactNode }) {
+  const { ref, dragging, style, dragProps } = useDraggableWindow<HTMLDivElement>();
   return (
     <motion.div
-      drag
-      dragMomentum={false}
+      ref={ref}
+      {...dragProps}
+      style={style}
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
-      className="fixed z-[110] bottom-24 right-4 sm:bottom-6 sm:right-6 flex items-center gap-2 p-2 pl-2.5 rounded-full bg-neutral-900/95 backdrop-blur-xl border border-white/10 shadow-2xl text-white cursor-grab active:cursor-grabbing"
+      className={`fixed z-[110] bottom-24 right-4 sm:bottom-6 sm:right-6 flex items-center gap-2 p-2 pl-2.5 rounded-full bg-neutral-900/95 backdrop-blur-xl border border-white/10 shadow-2xl text-white touch-none ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
     >
       <button onClick={onExpand} className="flex items-center gap-2.5 min-w-0 pr-1" aria-label="Open call">
         {children}
