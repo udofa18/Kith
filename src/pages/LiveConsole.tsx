@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
-import { collection, doc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import { collection, doc, onSnapshot } from 'firebase/firestore';
+import axios from 'axios';
 import { motion } from 'motion/react';
 import {
   ArrowLeft,
@@ -28,6 +29,7 @@ import { useLiveChatUnread } from '../hooks/useLiveChatUnread';
 import { useLiveSession } from '../contexts/LiveSessionContext';
 import { useLiveSessionInfo } from '../hooks/useLiveSessionInfo';
 import { liveExitHref, liveRoomPath } from '../lib/eventLinks';
+import { effectiveRoomDeadlineMs, type LiveRoomPolicy } from '../lib/liveRoomLimits';
 
 const PRESENCE_STALE_MS = 90_000;
 const CLOCK_TICK_MS = 10_000;
@@ -66,8 +68,32 @@ export default function LiveConsole() {
   const commentUnread = useLiveChatUnread(eventId, tab === 'chat');
   const [now, setNow] = useState(() => Date.now());
   const [extending, setExtending] = useState(false);
+  const [roomPolicy, setRoomPolicy] = useState<LiveRoomPolicy | null>(null);
+  const [extensionCount, setExtensionCount] = useState<number | null>(null);
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [ending, setEnding] = useState(false);
+
+  // The lobby info endpoint carries the server room-time policy and refreshes
+  // every 20 seconds, so extensions bought on another device show up here too.
+  useEffect(() => {
+    if (info?.roomPolicy) setRoomPolicy(info.roomPolicy);
+  }, [info?.roomPolicy]);
+
+  useEffect(() => {
+    if (!eventId) return;
+    return onSnapshot(
+      doc(db, 'eventSessions', eventId),
+      (snap) => {
+        const data = snap.exists() ? snap.data() : null;
+        setExtensionCount(
+          typeof data?.extensionCount === 'number' && Number.isFinite(data.extensionCount)
+            ? Math.max(0, Math.floor(data.extensionCount))
+            : 0,
+        );
+      },
+      () => setExtensionCount(0),
+    );
+  }, [eventId]);
 
   useEffect(() => {
     if (!eventId) return;
@@ -113,28 +139,45 @@ export default function LiveConsole() {
     return event.hostId === uid || (Array.isArray(event.coHostIds) && event.coHostIds.includes(uid));
   }, [event]);
 
-  const endTime = event?.expiresAt || event?.endDate;
-  const remaining = endTime ? new Date(endTime).getTime() - now : NaN;
-  const ended = event?.status === 'ended' || (Number.isFinite(remaining) && remaining <= 0);
+  const eventView = event ?? info?.event ?? null;
+  const roomDeadlineMs = useMemo(
+    () => effectiveRoomDeadlineMs(eventView, extensionCount === null ? null : { extensionCount }, roomPolicy),
+    [eventView, extensionCount, roomPolicy],
+  );
+  const remaining = roomDeadlineMs !== null ? roomDeadlineMs - now : NaN;
+  const unlimited = roomDeadlineMs === null && roomPolicy?.unlimited === true;
+  const ended = event?.status === 'ended' || (roomDeadlineMs !== null && remaining <= 0);
+  const extensionCost = roomPolicy?.extensionXpCost ?? null;
+  const extensionLabel =
+    extensionCost === null ? '+15 min' : extensionCost > 0 ? `+15 min · ${extensionCost} XP` : '+15 min · Free';
   const participantCount = Math.max(info?.participantCount ?? 0, activeAttendees.length);
   const returnHref = eventId ? `${liveRoomPath({ id: eventId })}?join=1` : '/feed';
-  const exitHref = event ? liveExitHref(event) : '/feed';
+  const exitHref = eventView ? liveExitHref(eventView) : '/feed';
 
-  const extend = async (minutes = 15) => {
-    if (!eventId || !endTime) return;
+  const extend = async () => {
+    if (!eventId || extending || unlimited) return;
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+    if (!idToken) {
+      toast.error('Sign in to extend this room');
+      return;
+    }
     setExtending(true);
     try {
-      const base = Math.max(Date.now(), new Date(endTime).getTime());
-      const next = new Date(base + minutes * 60_000).toISOString();
-      await updateDoc(doc(db, 'events', eventId), { expiresAt: next, endDate: next });
-      await setDoc(
-        doc(db, 'eventSessions', eventId),
-        { expiresAt: next, extendedAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-        { merge: true },
+      const response = await axios.post(
+        '/api/live-session/extend',
+        { eventId },
+        { headers: { Authorization: `Bearer ${idToken}` } },
       );
-      toast.success(`Room extended by ${minutes} minutes`);
-    } catch {
-      toast.error('Could not extend this session');
+      const data = response.data ?? {};
+      if (data.roomPolicy) setRoomPolicy(data.roomPolicy);
+      const charged = Number(data.chargedXp) || 0;
+      if (data.unlimited) {
+        toast.success('This room has unlimited minutes');
+      } else {
+        toast.success(charged > 0 ? `Room extended by 15 minutes · ${charged} XP` : 'Room extended by 15 minutes');
+      }
+    } catch (error: any) {
+      toast.error(error?.response?.data?.error || 'Could not extend this session');
     } finally {
       setExtending(false);
     }
@@ -203,16 +246,25 @@ export default function LiveConsole() {
             <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-[10px] font-semibold text-white/60">
               <Users size={12} /> {participantCount}
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/20 bg-amber-400/10 px-2.5 py-1.5 font-mono text-[10px] font-bold text-amber-300">
-              <Timer size={12} /> {formatRemaining(remaining)}
-            </span>
-            <button
-              onClick={() => extend(15)}
-              disabled={extending || !endTime || ended}
-              className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 px-3 py-1.5 text-[10px] font-bold text-amber-200 transition-colors hover:bg-amber-400/25 disabled:opacity-40"
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 font-mono text-[10px] font-bold ${
+                unlimited
+                  ? 'border-emerald-400/20 bg-emerald-400/10 text-emerald-300'
+                  : 'border-amber-400/20 bg-amber-400/10 text-amber-300'
+              }`}
             >
-              {extending ? <Loader2 size={11} className="animate-spin" /> : <Timer size={11} />} +15m
-            </button>
+              <Timer size={12} /> {unlimited ? 'Unlimited' : formatRemaining(remaining)}
+            </span>
+            {!unlimited && (
+              <button
+                onClick={extend}
+                disabled={extending || !roomPolicy || ended || roomDeadlineMs === null}
+                title="Extend the room by 15 minutes"
+                className="inline-flex items-center gap-1.5 rounded-full bg-amber-400/15 px-3 py-1.5 text-[10px] font-bold text-amber-200 transition-colors hover:bg-amber-400/25 disabled:opacity-40"
+              >
+                {extending ? <Loader2 size={11} className="animate-spin" /> : <Timer size={11} />} {extensionLabel}
+              </button>
+            )}
             <Link
               to={returnHref}
               className="hidden items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 text-[11px] font-bold text-white transition-colors hover:bg-primary/90 sm:inline-flex"

@@ -18,6 +18,7 @@ import {
   type PublicEventInfo,
 } from './liveEventInfo.js';
 import { eventJoinError } from './livekitToken.js';
+import { isRoomDeadlinePassed, resolveRoomPolicy } from './liveRoomPolicy.js';
 
 export interface LiveSessionInfoResult {
   status: number;
@@ -105,6 +106,8 @@ export interface LiveSessionInfoBody extends Record<string, unknown> {
   host: Awaited<ReturnType<typeof userSummary>>;
   coHosts: NonNullable<Awaited<ReturnType<typeof userSummary>>>[];
   phase: LivePhase;
+  /** Room-time plan: free hour with XP extensions, or Premium unlimited. */
+  roomPolicy: ReturnType<typeof resolveRoomPolicy>;
   participantCount: number;
   countIsLive: boolean;
   viewer: {
@@ -129,10 +132,16 @@ export async function getLiveSessionInfo(
   const viewerIdentity = uid ?? `guest_${Math.random().toString(36).slice(2, 12)}`;
   const check = await eventJoinError(eventId, viewerIdentity, !!uid);
 
+  // The lobby shows the same clock the token endpoint enforces (eventJoinError
+  // already resolved the session, host Premium status and room policy).
+  const roomPolicy = check.policy ?? resolveRoomPolicy(event, {}, null, Date.now());
+
   const managers: string[] = [event.hostId, ...(Array.isArray(event.coHostIds) ? event.coHostIds : [])]
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
   const isManager = !!uid && managers.includes(uid);
-  const phase = livePhase(event);
+  const basePhase = livePhase(event);
+  // A free room closes at its policy deadline even if the scheduled end is later.
+  const phase: LivePhase = basePhase === 'ended' || isRoomDeadlinePassed(roomPolicy) ? 'ended' : basePhase;
   const joinable = isManager || (!check.error && phase !== 'ended');
 
   const host = await userSummary(event.hostId);
@@ -161,6 +170,7 @@ export async function getLiveSessionInfo(
     host,
     coHosts,
     phase,
+    roomPolicy,
     participantCount: participantCount ?? 0,
     countIsLive: fromLiveKit !== null,
     viewer: {

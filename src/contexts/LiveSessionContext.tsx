@@ -4,6 +4,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import { LIVE_HEARTBEAT_INTERVAL_MS } from '../lib/livePresence';
+import type { LiveRoomPolicy } from '../lib/liveRoomLimits';
 
 interface LiveSessionState {
   eventId: string | null;
@@ -13,6 +14,8 @@ interface LiveSessionState {
   eventTitle?: string;
   token: string | null;
   eventData: any | null;
+  /** Server room-time plan for this room: free hour + XP extensions or Premium unlimited. */
+  roomPolicy: LiveRoomPolicy | null;
   /** Firebase uid or guest identity the room token belongs to. */
   ownerUid?: string | null;
   pipWindow: Window | null;
@@ -32,6 +35,8 @@ interface LiveSessionContextType {
   endSession: () => void;
   /** Ask the server to end the room for everyone, then clear local state. */
   endSessionForEveryone: (eventId?: string) => Promise<boolean>;
+  /** Replace the cached room-time plan after the server extends the room. */
+  updateRoomPolicy: (policy: LiveRoomPolicy | null) => void;
   /** The display name a guest chose in the lobby. Empty for signed-in members. */
   guestName: string;
   setGuestName: (name: string) => void;
@@ -62,6 +67,7 @@ const emptySession = (
   isActive: false,
   token: null,
   eventData: null,
+  roomPolicy: null,
   ownerUid: null,
   pipWindow: null,
   pipSettings,
@@ -237,6 +243,10 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
 
   const [guestName, setGuestNameState] = useState<string>('');
 
+  const updateRoomPolicy = useCallback((roomPolicy: LiveRoomPolicy | null) => {
+    setSession(prev => (prev.roomPolicy === roomPolicy ? prev : { ...prev, roomPolicy }));
+  }, [setSession]);
+
   const fetchSessionData = useCallback(async (eventId: string, gName?: string) => {
     // Display data is best-effort: the token endpoint is the authority on who
     // may join, so a room the viewer cannot read still has a chance to open.
@@ -271,6 +281,7 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
         eventId,
         eventTitle: eventData.title,
         eventData,
+        roomPolicy: response.data?.roomPolicy ?? null,
         ownerUid: identity,
         token: response.data.token,
         isActive: true,
@@ -466,6 +477,7 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
       hideOverlay,
       endSession,
       endSessionForEveryone,
+      updateRoomPolicy,
       guestName,
       setGuestName,
       updatePipSettings,
@@ -478,6 +490,7 @@ export function LiveSessionProvider({ children }: { children: React.ReactNode })
       hideOverlay,
       endSession,
       endSessionForEveryone,
+      updateRoomPolicy,
       guestName,
       setGuestName,
       updatePipSettings,

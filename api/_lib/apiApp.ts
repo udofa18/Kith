@@ -13,6 +13,7 @@ import multer from 'multer';
 import { fetchMetadata, validateUrl } from './unfurl.js';
 import { issueLivekitToken } from './livekitToken.js';
 import { endLiveSession } from './liveSession.js';
+import { extendLiveSession } from './liveSessionExtension.js';
 import { getLiveSessionInfo } from './liveSessionInfo.js';
 import { handleLivekitWebhook } from './livekitWebhook.js';
 import {
@@ -191,6 +192,16 @@ export function createApiApp() {
     } catch (error: any) {
       console.error('Error ending live session:', error);
       res.status(500).json({ error: 'Failed to end the live session' });
+    }
+  });
+
+  app.post('/api/live-session/extend', async (req, res) => {
+    try {
+      const { status, body } = await extendLiveSession(req.body, req.headers.authorization);
+      res.status(status).json(body);
+    } catch (error: any) {
+      console.error('Error extending live session:', error);
+      res.status(500).json({ error: 'Failed to extend the live session' });
     }
   });
 

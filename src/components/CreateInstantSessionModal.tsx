@@ -12,6 +12,14 @@ import Avatar from './ui/Avatar';
 import { LoadingBot } from './loading/LoadingBot';
 import ModalShell, { fieldInput, fieldLabel, ghostBtn, primaryBtn } from './ui/ModalShell';
 import HostTag from './live/HostTag';
+import { useCurrentUser } from '../contexts/CurrentUserContext';
+import {
+  FREE_ROOM_MINUTES,
+  ROOM_EXTENSION_MINUTES,
+  ROOM_EXTENSION_XP_COST,
+  instantRoomWindow,
+  isPremiumUserActive,
+} from '../lib/liveRoomLimits';
 
 interface CreateInstantSessionModalProps {
   isOpen: boolean;
@@ -20,6 +28,8 @@ interface CreateInstantSessionModalProps {
 
 export default function CreateInstantSessionModal({ isOpen, onClose }: CreateInstantSessionModalProps) {
   const navigate = useNavigate();
+  const currentUser = useCurrentUser();
+  const premiumPreview = isPremiumUserActive(currentUser);
   const [title, setTitle] = useState('');
   const [loading, setLoading] = useState(false);
   const [step, setStep] = useState(0); // 0: topic, 1: invite
@@ -73,10 +83,12 @@ export default function CreateInstantSessionModal({ isOpen, onClose }: CreateIns
     setLoading(true);
     try {
       const now = new Date();
-      const expiresAt = new Date(now.getTime() + 30 * 60000);
 
       const userSnap = await getDoc(doc(db, 'users', auth.currentUser.uid));
       const userData = userSnap.exists() ? userSnap.data() : null;
+      // Premium hosts get unlimited minutes; free hosts get one hour (extendable
+      // for 200 XP per 15 minutes from inside the room).
+      const roomWindow = instantRoomWindow(isPremiumUserActive(userData, now.getTime()), now.getTime());
       const activitySettings = normalizeSettings(userData).activity;
       const instant = activitySettings.instantSessions;
       const discoverable =
@@ -98,8 +110,8 @@ export default function CreateInstantSessionModal({ isOpen, onClose }: CreateIns
         eventType: 'user',
         type: 'instant',
         visibility,
-        startDate: now.toISOString(),
-        endDate: expiresAt.toISOString(),
+        startDate: roomWindow.startDate,
+        endDate: roomWindow.endDate,
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         status: 'live',
         category: 'Community',
@@ -108,7 +120,7 @@ export default function CreateInstantSessionModal({ isOpen, onClose }: CreateIns
         createdAt: serverTimestamp(),
         attendeeCount: 0,
         isInstant: true,
-        expiresAt: expiresAt.toISOString()
+        ...(roomWindow.expiresAt ? { expiresAt: roomWindow.expiresAt } : {}),
       };
 
       const docRef = await addDoc(collection(db, 'events'), eventData);
@@ -199,7 +211,7 @@ export default function CreateInstantSessionModal({ isOpen, onClose }: CreateIns
   return (
     <ModalShell
       title="Instant session"
-      subtitle={step === 0 ? 'A 30-minute live room' : 'Invite people you follow'}
+      subtitle={step === 0 ? (premiumPreview ? 'Unlimited minutes with Kith Premium' : `A ${FREE_ROOM_MINUTES}-minute live room`) : 'Invite people you follow'}
       step={step} steps={2} busy={loading} wide={false}
       onBack={step > 0 ? () => setStep(0) : undefined} onClose={close}
       status={loading ? 'Starting your room…' : ''}
@@ -224,7 +236,7 @@ export default function CreateInstantSessionModal({ isOpen, onClose }: CreateIns
               </p>
               <p className="mt-1 truncate font-display text-[15px] font-semibold">{title.trim() || 'Your room name'}</p>
             </div>
-            <span className="shrink-0 rounded-full bg-foreground/[0.06] px-2 py-1 font-mono text-[9px] font-bold text-muted-foreground">30:00</span>
+            <span className="shrink-0 rounded-full bg-foreground/[0.06] px-2 py-1 font-mono text-[9px] font-bold text-muted-foreground">{premiumPreview ? 'Unlimited' : `${FREE_ROOM_MINUTES}:00`}</span>
           </div>
           <div className="relative mt-3 flex items-center justify-between border-t border-border pt-3 text-[10px] text-muted-foreground">
             <span className="flex min-w-0 items-center gap-1.5">
@@ -255,7 +267,9 @@ export default function CreateInstantSessionModal({ isOpen, onClose }: CreateIns
         </div>
         <p className="flex items-start gap-2 text-xs text-muted-foreground">
           <Zap size={15} className="shrink-0 text-primary" />
-          Anyone with the link can drop in. The room wraps up on its own after 30 minutes and never appears in the events list.
+          {premiumPreview
+            ? 'Anyone with the link can drop in. Premium rooms have unlimited minutes and never appear in the events list.'
+            : `Anyone with the link can drop in. The room wraps up on its own after ${FREE_ROOM_MINUTES} minutes — add ${ROOM_EXTENSION_MINUTES} more anytime for ${ROOM_EXTENSION_XP_COST} XP.`}
         </p>
       </>) : (<>
         <div className="relative">

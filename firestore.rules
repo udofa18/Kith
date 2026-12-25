@@ -587,6 +587,16 @@ service cloud.firestore {
              (!('coHostIds' in data) || data.coHostIds is list);
     }
 
+    // While a room is live, clients may not move its clock. Extensions go through
+    // the server (api/_lib/liveSessionExtension.ts), which checks the free hour,
+    // charges 200 XP or waives it for Premium, and updates event + session together.
+    function eventRoomTimeUnchanged() {
+      return resource.data.status != 'live' ||
+             (request.resource.data.startDate == resource.data.startDate &&
+              request.resource.data.endDate == resource.data.endDate &&
+              request.resource.data.get('expiresAt', null) == resource.data.get('expiresAt', null));
+    }
+
     function isCommunityMember(communityId) {
       return isAdmin() || (isAuthenticated() && exists(/databases/$(database)/documents/communities/$(communityId)/members/$(request.auth.uid)));
     }
@@ -1104,9 +1114,11 @@ service cloud.firestore {
         isAdmin() ||
         // `promotion` is only ever written by the boost API (Admin SDK); hosts cannot touch it.
         (resource.data.hostId == request.auth.uid && isValidEvent(request.resource.data, request.auth.uid) &&
-          request.resource.data.get('promotion', null) == resource.data.get('promotion', null)) ||
+          request.resource.data.get('promotion', null) == resource.data.get('promotion', null) &&
+          eventRoomTimeUnchanged()) ||
         (resource.data.get('coHostIds', []).hasAny([request.auth.uid]) && isValidEvent(request.resource.data, resource.data.hostId) &&
-          request.resource.data.get('promotion', null) == resource.data.get('promotion', null)) ||
+          request.resource.data.get('promotion', null) == resource.data.get('promotion', null) &&
+          eventRoomTimeUnchanged()) ||
         (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['attendeeCount', 'impressions']))
       );
       allow delete: if isAuthenticated() && (resource.data.hostId == request.auth.uid || isAdmin());
@@ -1149,9 +1161,14 @@ service cloud.firestore {
       // Host-controlled flags are non-sensitive; everyone allowed into the room
       // (public, followers, community members, ticket holders, guests) can read
       // them so muted chat/reactions are honoured consistently.
+      // Clients may only write settings/lifecycle flags. The room clock
+      // (`expiresAt`, `extendedAt`, `extensionCount`), server counters and end
+      // markers are written by the Admin SDK (extend/end APIs and LiveKit webhook).
       allow read: if canReadLiveRoom(eventId);
-      allow create: if isEventHost(eventId);
-      allow update: if isEventHost(eventId) ||
+      allow create: if isEventHost(eventId) &&
+        request.resource.data.keys().hasOnly(['settings', 'updatedAt', 'status', 'restartedAt', 'activePollId', 'spotlightParticipantId']);
+      allow update: if (isEventHost(eventId) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['settings', 'updatedAt', 'status', 'restartedAt', 'activePollId', 'spotlightParticipantId'])) ||
         (canReadLiveRoom(eventId) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activePollId', 'spotlightParticipantId']));
       allow delete: if isEventHost(eventId);
 

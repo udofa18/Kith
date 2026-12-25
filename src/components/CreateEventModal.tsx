@@ -12,6 +12,14 @@ import { EVENT_THEMES, themeOf } from '../lib/eventTheme';
 import EventCard from './EventCard';
 import ModalShell, { fieldInput, fieldLabel, ghostBtn, primaryBtn } from './ui/ModalShell';
 import { normalizeSettings } from '../features/settings/preferences';
+import { useCurrentUser } from '../contexts/CurrentUserContext';
+import {
+  FREE_ROOM_MINUTES,
+  ROOM_EXTENSION_MINUTES,
+  ROOM_EXTENSION_XP_COST,
+  freeScheduleError,
+  isPremiumUserActive,
+} from '../lib/liveRoomLimits';
 
 const TITLE_MAX = 100;
 const ABOUT_MAX = 1000;
@@ -46,7 +54,12 @@ interface Props {
 /** Four short steps (basics, look, when & where, tickets) with a live preview of the event card. */
 export default function CreateEventModal({ isOpen, onClose, communityId, eventId }: Props) {
   const navigate = useNavigate();
+  const currentUser = useCurrentUser();
+  const isPremiumHost = isPremiumUserActive(currentUser);
   const [step, setStep] = useState(0);
+  // Dates as saved, so a free host can still edit an event whose room was
+  // already extended past the default free hour without moving its dates.
+  const [originalDates, setOriginalDates] = useState<{ startDate?: unknown; endDate?: unknown } | null>(null);
   const [form, setForm] = useState(() => blank(communityId));
   const [bannerFile, setBannerFile] = useState<File | null>(null);
   const [bannerUrl, setBannerUrl] = useState('');
@@ -78,10 +91,12 @@ export default function CreateEventModal({ isOpen, onClose, communityId, eventId
   useEffect(() => {
     if (!isOpen) return;
     setStep(0);
+    setOriginalDates(null);
     if (eventId) {
       getDoc(doc(db, 'events', eventId)).then(snap => {
         const d = snap.data();
         if (!d) return;
+        setOriginalDates({ startDate: d.startDate, endDate: d.endDate });
         setForm({
           ...blank(),
           title: d.title || '', description: d.description || '', category: d.category || 'Tech', banner: d.banner || '',
@@ -137,6 +152,9 @@ export default function CreateEventModal({ isOpen, onClose, communityId, eventId
   const startIso = form.startDate ? `${form.startDate}T${form.startTime}:00` : '';
   const endIso = form.endDate ? `${form.endDate}T${form.endTime}:00` : '';
   const title = form.title.trim();
+  const roomTimeError = startIso && endIso
+    ? freeScheduleError(startIso, endIso, isPremiumHost, eventId ? originalDates : null)
+    : null;
 
   const stepError = [
     form.hostType === 'community' && !form.selectedCommunityId ? 'Pick a community to host under.'
@@ -144,6 +162,7 @@ export default function CreateEventModal({ isOpen, onClose, communityId, eventId
     null,
     !form.startDate || !form.endDate ? 'Choose when it starts and ends.'
       : new Date(endIso) <= new Date(startIso) ? 'The end must be after the start.'
+      : roomTimeError ? roomTimeError
       : form.isOffline && !form.locationName.trim() ? 'Add where it is happening.'
       : !form.isOffline && form.onlineType === 'external' && !/^https?:\/\//i.test(form.externalUrl.trim()) ? 'Add the full link people should join (https://…).'
       : null,
@@ -182,7 +201,7 @@ export default function CreateEventModal({ isOpen, onClose, communityId, eventId
         title, description: form.description.trim(), category: form.category,
         hostId: user.uid, eventType: form.hostType, visibility: form.visibility,
         isPaid: form.isPaid, price: form.isPaid ? Number(form.price) : 0, currency: form.currency, ...(form.theme ? { theme: form.theme } : {}),
-        startDate: startIso, endDate: endIso, timezone: form.timezone, isOffline: form.isOffline,
+        startDate: startIso, endDate: endIso, expiresAt: endIso, timezone: form.timezone, isOffline: form.isOffline,
         status: 'upcoming', attendeeCount: 0, createdAt: new Date().toISOString(),
       };
       if (banner) data.banner = banner;
@@ -370,6 +389,11 @@ export default function CreateEventModal({ isOpen, onClose, communityId, eventId
           <div><label htmlFor="ev-ed" className={fieldLabel}>Ends</label>
             <div className="flex gap-2"><input id="ev-ed" type="date" min={form.startDate} value={form.endDate} onChange={e => set({ endDate: e.target.value })} className={fieldInput} /><input aria-label="End time" type="time" value={form.endTime} onChange={e => set({ endTime: e.target.value })} className={`${fieldInput} w-32`} /></div></div>
         </div>
+        {!isPremiumHost && (
+          <p className="text-xs leading-relaxed text-black/50 dark:text-white/55">
+            Free events can run for up to {FREE_ROOM_MINUTES} minutes. While live, extend for {ROOM_EXTENSION_XP_COST} XP per {ROOM_EXTENSION_MINUTES} minutes — or upgrade to Kith Premium for unlimited minutes.
+          </p>
+        )}
         <div>
           <label htmlFor="ev-tz" className={fieldLabel}>Time zone</label>
           <select id="ev-tz" value={form.timezone} onChange={e => set({ timezone: e.target.value })} className={fieldInput}>

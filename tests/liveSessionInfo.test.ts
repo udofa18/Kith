@@ -153,4 +153,89 @@ describe('live session lobby info', () => {
     await expect(getLiveSessionInfo('not a room')).resolves.toMatchObject({ status: 400 });
     await expect(getLiveSessionInfo('missing')).resolves.toMatchObject({ status: 404 });
   });
+
+  it('reports a free room past its hour as ended and unjoinable, with the room policy attached', async () => {
+    const started = now - 61 * 60_000;
+    seedRoom({
+      type: undefined,
+      isInstant: undefined,
+      status: 'live',
+      startDate: new Date(started).toISOString(),
+      endDate: new Date(started + 2 * 60 * 60_000).toISOString(),
+      expiresAt: new Date(started + 2 * 60 * 60_000).toISOString(),
+    });
+
+    const { body } = await getLiveSessionInfo('e1', 'Bearer attendee-token');
+    expect(body).toMatchObject({
+      phase: 'ended',
+      roomPolicy: {
+        hostPlan: 'free',
+        unlimited: false,
+        extensionMinutes: 15,
+        extensionXpCost: 200,
+        extensionCount: 0,
+        deadlineMs: started + 60 * 60_000,
+      },
+      viewer: { joinable: false, reason: 'This session has ended' },
+    });
+  });
+
+  it('reopens the lobby clock after a recorded extension', async () => {
+    const started = now - 61 * 60_000;
+    seedRoom({
+      type: undefined,
+      isInstant: undefined,
+      status: 'live',
+      startDate: new Date(started).toISOString(),
+      endDate: new Date(started + 2 * 60 * 60_000).toISOString(),
+      expiresAt: new Date(started + 2 * 60 * 60_000).toISOString(),
+    });
+    fake.store.set('eventSessions/e1', { status: 'live', extensionCount: 1 });
+
+    const { body } = await getLiveSessionInfo('e1', 'Bearer attendee-token');
+    expect(body).toMatchObject({
+      phase: 'live',
+      roomPolicy: { extensionCount: 1, deadlineMs: started + 75 * 60_000 },
+      viewer: { joinable: true, reason: null },
+    });
+  });
+
+  it('reports unlimited minutes for a Premium instant room and the scheduled end for a Premium event', async () => {
+    seedRoom();
+    fake.store.set('users/host-1', {
+      displayName: 'Ada',
+      username: 'ada',
+      isPremium: true,
+      premiumUntilMs: now + 30 * 24 * 60 * 60_000,
+    });
+
+    const instant = await getLiveSessionInfo('e1', 'Bearer attendee-token');
+    expect(instant.body).toMatchObject({
+      phase: 'live',
+      roomPolicy: { hostPlan: 'premium', unlimited: true, extensionXpCost: 0, deadlineMs: null },
+      viewer: { joinable: true },
+    });
+
+    const scheduledEnd = new Date(now + 2 * 60 * 60_000).toISOString();
+    fake.store.set('events/e1', {
+      ...fake.store.get('events/e1'),
+      type: undefined,
+      isInstant: undefined,
+      visibility: 'public',
+      startDate: new Date(now - 61 * 60_000).toISOString(),
+      endDate: scheduledEnd,
+      expiresAt: scheduledEnd,
+    });
+    const scheduled = await getLiveSessionInfo('e1', 'Bearer attendee-token');
+    expect(scheduled.body).toMatchObject({
+      phase: 'live',
+      roomPolicy: {
+        hostPlan: 'premium',
+        unlimited: false,
+        extensionXpCost: 0,
+        deadline: scheduledEnd,
+      },
+      viewer: { joinable: true, reason: null },
+    });
+  });
 });

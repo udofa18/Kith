@@ -50,6 +50,7 @@ const KIND_LABELS: Record<string, string> = {
   live_gift_sent: 'Live gift sent',
   live_gift_host_bonus: 'Live gift host bonus',
   live_gift_host_share: 'Live gift host share',
+  live_room_extension: 'Extended a live room (+15 min)',
   community_fee: 'Community membership fee',
   community_fee_received: 'Community membership fee earned',
   invite_reward: 'Invite welcome reward',

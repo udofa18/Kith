@@ -12,6 +12,7 @@ import admin from 'firebase-admin';
 import { AccessToken, TrackSource } from 'livekit-server-sdk';
 import { firestoreAdmin } from './firebaseApp.js';
 import { publicEventInfo, toMillis } from './liveEventInfo.js';
+import { isInstantRoom, resolveRoomPolicy, type RoomPolicy } from './liveRoomPolicy.js';
 
 const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || 'gen-lang-client-0475896362';
 const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || 'ai-studio-a6c9e366-2e98-4fcd-bf9b-04eac80f64b4';
@@ -53,43 +54,57 @@ const isCommunityMember = async (communityId: string, uid: string, idToken: stri
 interface EventJoinCheck {
   error: string | null;
   event?: Record<string, any>;
+  /** Room-time plan for the room (free hour + XP extensions, or Premium unlimited). */
+  policy?: RoomPolicy;
 }
 
 export async function eventJoinError(eventId: string, identity: string, signedIn: boolean): Promise<EventJoinCheck> {
   if (!/^[\w-]{1,128}$/.test(eventId)) return { error: 'Invalid room' };
 
-  const snapshot = await firestoreAdmin().collection('events').doc(eventId).get();
+  const db = firestoreAdmin();
+  const snapshot = await db.collection('events').doc(eventId).get();
   if (!snapshot.exists) return { error: 'This room does not exist' };
   const event = snapshot.data() ?? {};
-  const checked = { event };
+
+  // The room clock is decided by the server: the event/session deadlines, the
+  // host's Premium status and the extensions recorded on the session.
+  const [sessionSnap, hostSnap] = await Promise.all([
+    db.collection('eventSessions').doc(eventId).get(),
+    typeof event.hostId === 'string' && event.hostId
+      ? db.collection('users').doc(event.hostId).get()
+      : Promise.resolve(null),
+  ]);
+  const session = sessionSnap.exists ? sessionSnap.data() ?? {} : {};
+  const hostUser = hostSnap?.exists ? hostSnap.data() ?? {} : null;
+  const policy = resolveRoomPolicy(event, session, hostUser, Date.now());
+  const checked = { event, policy };
 
   if (event.status === 'ended') return { ...checked, error: 'This session has ended' };
   const coHosts: string[] = Array.isArray(event.coHostIds) ? event.coHostIds : [];
   const isManager = signedIn && (event.hostId === identity || coHosts.includes(identity));
-  const isInstant = event.type === 'instant' || event.isInstant === true;
+  const isInstant = isInstantRoom(event);
+  const now = Date.now();
+  const deadlinePassed = policy.deadlineMs !== null && now > policy.deadlineMs;
 
   // An instant room has a hard expiry even if its status has not been flipped
   // to `ended` yet (for example after a crashed host tab).
-  if (isInstant) {
-    const expires = toMillis(event.expiresAt);
-    const end = toMillis(event.endDate);
-    if (
-      (Number.isFinite(expires) && Date.now() > expires) ||
-      (Number.isFinite(end) && Date.now() > end)
-    ) {
-      return { ...checked, error: 'This session has ended' };
-    }
+  if (isInstant && deadlinePassed) {
+    return { ...checked, error: 'This session has ended' };
   }
 
   // A host may not have pressed "Start" yet even though the scheduled window is
   // open. Allow the room during that window; block it before and after.
   const start = toMillis(event.startDate);
   const end = toMillis(event.endDate);
-  const now = Date.now();
   const inWindow = Number.isFinite(start) && now >= start - 5 * 60_000 && (!Number.isFinite(end) || now <= end);
   if (!isManager && event.status !== 'live' && !inWindow) {
     return { ...checked, error: 'This session has not started yet' };
   }
+
+  // The room-time policy is authoritative for everyone, managers included: a
+  // free room closes at its hour plus paid extensions even when the scheduled
+  // end date is later.
+  if (deadlinePassed) return { ...checked, error: 'This session has ended' };
 
   if (isManager) return { ...checked, error: null };
 
@@ -182,9 +197,11 @@ export async function issueLivekitToken(body: any, authorization?: string): Prom
 
   // Everything that is not a community voice/stage room or a 1:1 call is a live event room.
   let eventInfo: ReturnType<typeof publicEventInfo> | undefined;
+  let roomPolicy: RoomPolicy | undefined;
   if (!community && !room.startsWith('call_')) {
     const check = await eventJoinError(room, identity, !!idToken);
     if (check.error) return fail(idToken ? 403 : 401, check.error);
+    roomPolicy = check.policy;
     // Guests cannot read unlisted event documents, so the token carries the
     // routing fields and display basics instead.
     if (check.event) eventInfo = publicEventInfo(room, check.event, { includeContent: true });
@@ -210,6 +227,7 @@ export async function issueLivekitToken(body: any, authorization?: string): Prom
     body: {
       token: await at.toJwt(),
       ...(eventInfo ? { event: eventInfo } : {}),
+      ...(roomPolicy ? { roomPolicy } : {}),
     },
   };
 }

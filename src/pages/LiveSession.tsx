@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
-import { doc, getDoc, onSnapshot, setDoc, updateDoc, deleteDoc, collection, query, where, getDocs, addDoc, serverTimestamp, writeBatch, increment } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, setDoc, deleteDoc, collection, query, where, getDocs, addDoc, serverTimestamp, writeBatch, increment } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { getUserProfile } from '../lib/firestoreCache';
 import { 
@@ -89,7 +89,9 @@ import { toast } from 'react-hot-toast';
 import { useLiveSession } from '../contexts/LiveSessionContext';
 import { sendDirectMessage } from '../features/messages/api';
 import { DEFAULT_LIVE_SETTINGS, normalizeLiveSettings, type LiveSessionSettings } from '../lib/liveSessionSettings';
-import { isInstantLiveSession, liveExitHref } from '../lib/eventLinks';
+import { liveExitHref } from '../lib/eventLinks';
+import { effectiveRoomDeadlineMs, extensionButtonLabel } from '../lib/liveRoomLimits';
+import { fetchLiveSessionInfo } from '../lib/liveSessionInfo';
 import { LIVE_HEARTBEAT_STALE_MS } from '../lib/livePresence';
 import { QUIET_REACTIONS, SOUND_REACTIONS } from '../lib/liveReactions';
 import { playReactionSound, type ReactionSound } from '../lib/reactionSounds';
@@ -105,6 +107,7 @@ export default function LiveSession() {
     expandSession,
     endSession,
     endSessionForEveryone,
+    updateRoomPolicy,
     startSession,
     setGuestName: setGlobalGuestName,
   } = useLiveSession();
@@ -128,6 +131,8 @@ export default function LiveSession() {
   const [settings, setSettings] = useState<LiveSessionSettings>(DEFAULT_LIVE_SETTINGS);
   const [showStudio, setShowStudio] = useState(false);
   const [extending, setExtending] = useState(false);
+  /** Latest server-recorded extension count from the session document. */
+  const [extensionCount, setExtensionCount] = useState<number | null>(null);
   const [spotlightIdentity, setSpotlightIdentity] = useState<string | null>(null);
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window === 'undefined' ? true : window.matchMedia('(min-width: 1024px)').matches,
@@ -139,6 +144,15 @@ export default function LiveSession() {
   const event = liveEvent || session.eventData;
   const exitHref = liveExitHref(event || (eventId ? { id: eventId } : null));
   const storedSession = session.isActive && session.eventId === eventId && !!session.token;
+  /** The server-decided room-time plan for this room (null until the token/info loads). */
+  const roomPolicy = storedSession ? session.roomPolicy : null;
+  // Countdown deadline derived from the latest event + session snapshots and the
+  // policy: null for unlimited Premium rooms, capped for free rooms.
+  const roomDeadlineMs = useMemo(
+    () => effectiveRoomDeadlineMs(event, extensionCount === null ? null : { extensionCount }, roomPolicy),
+    [event, extensionCount, roomPolicy],
+  );
+  const isUnlimitedRoom = roomDeadlineMs === null && roomPolicy?.unlimited === true;
   const explicitJoin = searchParams.get('join') === '1';
   const needsGuestName = !auth.currentUser && !guestName.trim() && !storedSession;
   const wantsRoom = joinRequested || explicitJoin || storedSession;
@@ -178,12 +192,22 @@ export default function LiveSession() {
     );
   }, [eventId]);
 
-  // Host-controlled room settings are shared by every participant.
+  // Host-controlled room settings and the room's extension counter are shared
+  // by every participant.
   useEffect(() => {
     if (!eventId) return;
+    setExtensionCount(null);
     return onSnapshot(
       doc(db, 'eventSessions', eventId),
-      snap => setSettings(normalizeLiveSettings(snap.exists() ? snap.data().settings : undefined)),
+      snap => {
+        const data = snap.exists() ? snap.data() : null;
+        setSettings(normalizeLiveSettings(data?.settings));
+        setExtensionCount(
+          typeof data?.extensionCount === 'number' && Number.isFinite(data.extensionCount)
+            ? Math.max(0, Math.floor(data.extensionCount))
+            : 0,
+        );
+      },
       () => undefined,
     );
   }, [eventId]);
@@ -205,24 +229,33 @@ export default function LiveSession() {
     }
   };
 
-  const extendSession = async (minutes = 15) => {
-    if (!eventId || !canManage || !event?.expiresAt) return;
+  // Extending is server-authoritative: the extend API checks the room clock,
+  // charges the caller's XP (200 per 15 minutes, free for Premium hosts) and
+  // updates the event + session together. The response carries the new policy.
+  const extendSession = async () => {
+    if (!eventId || !canManage || extending || isUnlimitedRoom) return;
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+    if (!idToken) {
+      toast.error('Sign in to extend this room');
+      return;
+    }
     setExtending(true);
     try {
-      const base = Math.max(Date.now(), new Date(event.expiresAt).getTime());
-      const next = new Date(base + minutes * 60_000);
-      await updateDoc(doc(db, 'events', eventId), {
-        expiresAt: next.toISOString(),
-        endDate: next.toISOString(),
-      });
-      await setDoc(
-        doc(db, 'eventSessions', eventId),
-        { expiresAt: next.toISOString(), extendedAt: new Date().toISOString(), updatedAt: new Date().toISOString() },
-        { merge: true },
+      const response = await axios.post(
+        '/api/live-session/extend',
+        { eventId },
+        { headers: { Authorization: `Bearer ${idToken}` } },
       );
-      toast.success(`Room extended by ${minutes} minutes`);
-    } catch {
-      toast.error('Could not extend this session');
+      const data = response.data ?? {};
+      if (data.roomPolicy) updateRoomPolicy(data.roomPolicy);
+      const charged = Number(data.chargedXp) || 0;
+      if (data.unlimited) {
+        toast.success('Your room has unlimited minutes');
+      } else {
+        toast.success(charged > 0 ? `Room extended by 15 minutes · ${charged} XP` : 'Room extended by 15 minutes');
+      }
+    } catch (error: any) {
+      toast.error(error?.response?.data?.error || 'Could not extend this session');
     } finally {
       setExtending(false);
     }
@@ -327,8 +360,14 @@ export default function LiveSession() {
     [eventId, endSession, navigate, exitHref],
   );
 
+  // Every room with a finite deadline (free hourly rooms, scheduled events, and
+  // extended rooms) keeps a countdown and wraps up when the policy deadline is
+  // reached. Premium unlimited rooms have no deadline and no timer.
   useEffect(() => {
-    if (!isInstantLiveSession(event) || !event?.expiresAt) return;
+    if (roomDeadlineMs === null) {
+      setTimeRemaining(null);
+      return;
+    }
 
     const endSessionFunc = async () => {
       if (endedForRef.current === eventId) return;
@@ -354,8 +393,7 @@ export default function LiveSession() {
     };
 
     const tick = () => {
-      const expires = new Date(event.expiresAt).getTime();
-      const diff = Math.max(0, Math.floor((expires - Date.now()) / 1000));
+      const diff = Math.max(0, Math.floor((roomDeadlineMs - Date.now()) / 1000));
       setTimeRemaining(diff);
       if (diff <= 0) endSessionFunc();
     };
@@ -364,7 +402,7 @@ export default function LiveSession() {
     const interval = setInterval(tick, 1000);
 
     return () => clearInterval(interval);
-  }, [event?.expiresAt, event?.isInstant, event?.type, eventId, canManage, ending, endSessionForEveryone, handleSessionEnded, navigate, exitHref]);
+  }, [roomDeadlineMs, eventId, canManage, ending, endSessionForEveryone, handleSessionEnded, navigate, exitHref]);
 
   useEffect(() => {
     if (!eventId) return;
@@ -381,6 +419,22 @@ export default function LiveSession() {
 
     return () => unsubscribe();
   }, [eventId, canManage, handleSessionEnded]);
+
+  // A room restored from an older build's sessionStorage has no room policy yet.
+  // Fetch it so Premium hosts are not shown a free-room countdown (or auto-ended
+  // by one) while their stored token is still valid.
+  useEffect(() => {
+    if (!eventId || !storedSession || session.roomPolicy) return;
+    let cancelled = false;
+    fetchLiveSessionInfo(eventId)
+      .then(info => {
+        if (!cancelled && info.roomPolicy) updateRoomPolicy(info.roomPolicy);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [eventId, storedSession, session.roomPolicy, updateRoomPolicy]);
 
   // If the host disappears (closed tab, lost connection, crashed browser), the
   // heartbeat goes stale. Attendees should leave instead of waiting in a room
@@ -588,7 +642,15 @@ export default function LiveSession() {
             <div className="h-2 w-2 animate-pulse rounded-full bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.7)]" />
             <span className="text-[10px] font-black uppercase tracking-[0.18em] text-red-400">Live</span>
           </div>
-          {timeRemaining !== null && (
+          {isUnlimitedRoom ? (
+            <div
+              className="flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-2.5 py-1 text-emerald-300"
+              title="This room has unlimited minutes"
+            >
+              <Clock size={11} />
+              <span className="font-mono text-[10px] font-bold">Unlimited</span>
+            </div>
+          ) : timeRemaining !== null && (
             <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-amber-400/20 bg-amber-400/10 py-1 pl-2.5 pr-1 text-amber-300">
               <Clock size={11} className="animate-pulse" />
               <span className="font-mono text-[10px] font-bold">
@@ -596,12 +658,12 @@ export default function LiveSession() {
               </span>
               {canManage && (
                 <button
-                  onClick={() => extendSession(15)}
-                  disabled={extending}
-                  title="Extend the room by 15 minutes"
+                  onClick={extendSession}
+                  disabled={extending || !roomPolicy || timeRemaining <= 0}
+                  title={`Extend the room by 15 minutes (${extensionButtonLabel(roomPolicy)})`}
                   className="ml-0.5 flex items-center gap-1 rounded-full bg-amber-400/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-200 transition-colors hover:bg-amber-400/30 disabled:opacity-50"
                 >
-                  {extending ? <Loader2 size={9} className="animate-spin" /> : <Timer size={9} />} +15m
+                  {extending ? <Loader2 size={9} className="animate-spin" /> : <Timer size={9} />} {extensionButtonLabel(roomPolicy)}
                 </button>
               )}
             </div>
@@ -800,9 +862,11 @@ export default function LiveSession() {
             onClose={() => setShowStudio(false)}
             settings={settings}
             onChange={updateSetting}
-            hasTimer={!!event?.expiresAt}
+            hasTimer={roomDeadlineMs !== null}
+            unlimited={isUnlimitedRoom}
+            extensionCost={roomPolicy?.extensionXpCost ?? null}
             timeRemaining={timeRemaining}
-            onExtend={() => extendSession(15)}
+            onExtend={extendSession}
             extending={extending}
             onOpenPeople={() => { setShowStudio(false); setShowSidebar(true); setActiveTab('participants'); }}
             onOpenConsole={() => { setShowStudio(false); navigate(`/live/${eventId}/console`); }}
@@ -1391,6 +1455,8 @@ function HostStudio({
   settings,
   onChange,
   hasTimer,
+  unlimited,
+  extensionCost,
   timeRemaining,
   onExtend,
   extending,
@@ -1402,6 +1468,8 @@ function HostStudio({
   settings: LiveSessionSettings;
   onChange: (key: keyof LiveSessionSettings, value: boolean) => void;
   hasTimer: boolean;
+  unlimited: boolean;
+  extensionCost: number | null;
   timeRemaining: number | null;
   onExtend: () => void;
   extending: boolean;
@@ -1416,9 +1484,20 @@ function HostStudio({
     { key: 'handRaise', label: 'Hand raises', description: 'Let people ask to speak.', icon: <Hand size={16} /> },
   ];
 
-  const timerLabel = hasTimer && timeRemaining !== null
-    ? `${Math.floor(timeRemaining / 60)}:${String(timeRemaining % 60).padStart(2, '0')} left`
-    : 'This room has no countdown';
+  const timerLabel = unlimited
+    ? 'Unlimited minutes'
+    : hasTimer && timeRemaining !== null
+      ? `${Math.floor(timeRemaining / 60)}:${String(timeRemaining % 60).padStart(2, '0')} left`
+      : 'This room has no countdown';
+  const extensionLabel =
+    extensionCost === null ? '+15 min' : extensionCost > 0 ? `+15 min · ${extensionCost} XP` : '+15 min · Free';
+  const timerHint = unlimited
+    ? 'Premium rooms stay open for as long as you need.'
+    : extensionCost === null
+      ? 'Loading room time…'
+      : extensionCost > 0
+        ? `Add 15 minutes for ${extensionCost} XP.`
+        : 'Add 15 minutes, included with Premium.';
 
   return (
     <AnimatePresence>
@@ -1475,15 +1554,17 @@ function HostStudio({
                 <div className="mt-2 flex items-center justify-between gap-4 rounded-2xl border border-white/[0.07] bg-white/[0.02] px-4 py-3.5">
                   <div>
                     <p className="text-[12px] font-semibold text-white">{timerLabel}</p>
-                    <p className="mt-0.5 text-[10px] text-white/35">Give the conversation a little more room.</p>
+                    <p className="mt-0.5 text-[10px] text-white/35">{timerHint}</p>
                   </div>
-                  <button
-                    onClick={onExtend}
-                    disabled={!hasTimer || extending}
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-400/15 px-3 py-2 text-[11px] font-bold text-amber-300 transition-colors hover:bg-amber-400/25 disabled:opacity-40"
-                  >
-                    {extending ? <Loader2 size={12} className="animate-spin" /> : <Timer size={12} />} +15 min
-                  </button>
+                  {!unlimited && (
+                    <button
+                      onClick={onExtend}
+                      disabled={!hasTimer || extending || extensionCost === null}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-400/15 px-3 py-2 text-[11px] font-bold text-amber-300 transition-colors hover:bg-amber-400/25 disabled:opacity-40"
+                    >
+                      {extending ? <Loader2 size={12} className="animate-spin" /> : <Timer size={12} />} {extensionLabel}
+                    </button>
+                  )}
                 </div>
               </section>
 

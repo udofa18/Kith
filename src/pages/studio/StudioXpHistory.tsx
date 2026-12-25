@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Sparkles,
   ThumbsUp,
+  Timer,
   TrendingUp,
   Trophy,
   UserPlus,
@@ -98,6 +99,8 @@ function HistoryIcon({ entry }: { entry: XpHistoryEntry }) {
     case 'live_gift_host_bonus':
     case 'live_gift_host_share':
       return <Gift size={15} />;
+    case 'live_room_extension':
+      return <Timer size={15} />;
     case 'community_fee':
     case 'community_fee_received':
       return <Users size={15} />;

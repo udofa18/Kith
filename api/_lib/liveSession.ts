@@ -7,6 +7,7 @@
  */
 import { RoomServiceClient } from 'livekit-server-sdk';
 import { firestoreAdmin, uidFromAuthHeader } from './firebaseApp.js';
+import { resolveRoomPolicy } from './liveRoomPolicy.js';
 
 export interface EndSessionResult {
   status: number;
@@ -56,7 +57,8 @@ export async function endLiveSession(body: any, authorization?: string): Promise
     return fail(403, 'Only the host or a co-host can end this session');
   }
 
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
   const managers = [event.hostId, ...coHosts].filter((id): id is string => typeof id === 'string' && id.length > 0);
 
   // Closing a room is not the same as the event finishing. An instant session's
@@ -66,7 +68,24 @@ export async function endLiveSession(body: any, authorization?: string): Promise
   // event look permanently ended, even after the host edited the dates.
   const isInstant = event.type === 'instant' || event.isInstant === true;
   const scheduledEnd = typeof event.endDate === 'string' ? Date.parse(event.endDate) : NaN;
-  const scheduledStatus = Number.isFinite(scheduledEnd) && scheduledEnd <= Date.now() ? 'ended' : 'upcoming';
+
+  // A free room can close before its scheduled end (its hour ran out). The event
+  // is still over for good in that case, so mark it ended rather than upcoming.
+  const [sessionSnap, hostSnap] = await Promise.all([
+    db.collection('eventSessions').doc(eventId).get(),
+    typeof event.hostId === 'string' && event.hostId
+      ? db.collection('users').doc(event.hostId).get()
+      : Promise.resolve(null),
+  ]);
+  const roomPolicy = resolveRoomPolicy(
+    event,
+    sessionSnap.exists ? sessionSnap.data() ?? {} : {},
+    hostSnap?.exists ? hostSnap.data() ?? null : null,
+    nowMs,
+  );
+  const deadlineReached = roomPolicy.deadlineMs !== null && roomPolicy.deadlineMs <= nowMs;
+  const scheduledStatus =
+    (Number.isFinite(scheduledEnd) && scheduledEnd <= nowMs) || deadlineReached ? 'ended' : 'upcoming';
 
   await db.runTransaction(async (transaction) => {
     const fresh = await transaction.get(eventRef);

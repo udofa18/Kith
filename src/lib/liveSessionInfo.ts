@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { auth } from '../firebase';
+import type { LiveRoomPolicy } from './liveRoomLimits';
 
 export interface LivePerson {
   uid: string;
@@ -30,6 +31,8 @@ export interface LiveSessionInfo {
   host: LivePerson | null;
   coHosts: LivePerson[];
   phase: 'live' | 'scheduled' | 'ended';
+  /** Room-time plan: free hour with XP extensions, or Premium unlimited. */
+  roomPolicy?: LiveRoomPolicy;
   participantCount: number;
   /** True when the count came from LiveKit rather than client presence docs. */
   countIsLive: boolean;

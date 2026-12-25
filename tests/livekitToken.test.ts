@@ -231,3 +231,115 @@ describe('live room token gating', () => {
     expect(result.body.token).toBeUndefined();
   });
 });
+
+describe('room-time policy in token gating', () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const DAY = 24 * HOUR;
+
+  it('closes a legacy two-hour free event after its hour for guests and the host', async () => {
+    const started = now - 61 * MINUTE;
+    seedEvent({
+      status: 'live',
+      startDate: new Date(started).toISOString(),
+      endDate: new Date(started + 2 * HOUR).toISOString(),
+      expiresAt: new Date(started + 2 * HOUR).toISOString(),
+    });
+
+    await expect(eventJoinError('e1', 'guest_abc', false)).resolves.toMatchObject({
+      error: 'This session has ended',
+    });
+    await expect(eventJoinError('e1', host, true)).resolves.toMatchObject({
+      error: 'This session has ended',
+    });
+
+    // One server-recorded extension buys another 15 minutes for everyone.
+    store.docs.set('eventSessions/e1', { status: 'live', extensionCount: 1 });
+    await expect(eventJoinError('e1', 'guest_abc', false)).resolves.toMatchObject({ error: null });
+    await expect(eventJoinError('e1', host, true)).resolves.toMatchObject({ error: null });
+  });
+
+  it('caps an instant room at one free hour even when its stored end is later', async () => {
+    const started = now - 61 * MINUTE;
+    seedEvent({
+      type: 'instant',
+      isInstant: true,
+      visibility: 'followers',
+      status: 'live',
+      startDate: new Date(started).toISOString(),
+      endDate: new Date(now + 30 * MINUTE).toISOString(),
+      expiresAt: new Date(now + 30 * MINUTE).toISOString(),
+    });
+
+    await expect(eventJoinError('e1', 'guest_abc', false)).resolves.toMatchObject({
+      error: 'This session has ended',
+    });
+    await expect(eventJoinError('e1', host, true)).resolves.toMatchObject({
+      error: 'This session has ended',
+    });
+  });
+
+  it('keeps a Premium host’s scheduled room open beyond the free hour while the plan is active', async () => {
+    const started = now - 61 * MINUTE;
+    seedEvent({
+      status: 'live',
+      startDate: new Date(started).toISOString(),
+      endDate: new Date(started + 2 * HOUR).toISOString(),
+    });
+    store.docs.set(`users/${host}`, { isPremium: true, premiumUntilMs: now + 30 * DAY });
+
+    await expect(eventJoinError('e1', 'guest_abc', false)).resolves.toMatchObject({ error: null });
+    await expect(eventJoinError('e1', host, true)).resolves.toMatchObject({ error: null });
+
+    // Once the paid period lapses, the same room falls back to the free hour.
+    store.docs.set(`users/${host}`, { isPremium: true, premiumUntilMs: now - 1 });
+    await expect(eventJoinError('e1', 'guest_abc', false)).resolves.toMatchObject({
+      error: 'This session has ended',
+    });
+    await expect(eventJoinError('e1', host, true)).resolves.toMatchObject({
+      error: 'This session has ended',
+    });
+  });
+
+  it('lets a Premium host into an older instant room whose 30-minute expiry has passed', async () => {
+    seedEvent({
+      type: 'instant',
+      isInstant: true,
+      status: 'live',
+      startDate: new Date(now - 40 * MINUTE).toISOString(),
+      endDate: new Date(now - 10 * MINUTE).toISOString(),
+      expiresAt: new Date(now - 10 * MINUTE).toISOString(),
+    });
+    store.docs.set(`users/${host}`, { isPremium: true, premiumUntilMs: now + 30 * DAY });
+
+    await expect(eventJoinError('e1', 'guest_abc', false)).resolves.toMatchObject({ error: null });
+    await expect(eventJoinError('e1', host, true)).resolves.toMatchObject({ error: null });
+  });
+
+  it('returns the room policy with minted tokens: unlimited for Premium, hourly for free', async () => {
+    process.env.LIVEKIT_API_KEY = 'test-key';
+    process.env.LIVEKIT_API_SECRET = 'test-secret-that-is-long-enough-for-livekit';
+    seedEvent({ type: 'instant', isInstant: true });
+
+    store.docs.set(`users/${host}`, { isPremium: true, premiumUntilMs: now + 30 * DAY });
+    const premium = await issueLivekitToken({ eventId: 'e1', userId: 'guest_abc', username: 'Guest' });
+    expect(premium.status).toBe(200);
+    expect(premium.body.roomPolicy).toMatchObject({
+      hostPlan: 'premium',
+      unlimited: true,
+      extensionXpCost: 0,
+      deadline: null,
+      deadlineMs: null,
+    });
+
+    store.docs.set(`users/${host}`, { isPremium: true, premiumUntilMs: now - 1 });
+    const free = await issueLivekitToken({ eventId: 'e1', userId: 'guest_abc', username: 'Guest' });
+    expect(free.status).toBe(200);
+    expect(free.body.roomPolicy).toMatchObject({
+      hostPlan: 'free',
+      unlimited: false,
+      extensionXpCost: 200,
+    });
+    expect((free.body.roomPolicy as any).deadlineMs).toBeGreaterThan(now);
+  });
+});

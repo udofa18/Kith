@@ -156,6 +156,35 @@ describe('end live session', () => {
     expect(event?.endDate).toBe(pastEnd);
   });
 
+  it('marks a scheduled event ended when its free room hour has run out', async () => {
+    const started = Date.now() - 61 * 60_000;
+    seedLiveRoom({
+      startDate: new Date(started).toISOString(),
+      endDate: new Date(started + 2 * 60 * 60_000).toISOString(),
+      expiresAt: new Date(started + 2 * 60 * 60_000).toISOString(),
+    });
+
+    await expect(endLiveSession({ eventId: 'e1' }, 'Bearer host-token')).resolves.toMatchObject({ status: 200 });
+
+    expect(fake.store.get('events/e1')?.status).toBe('ended');
+    expect(fake.store.get('eventSessions/e1')?.status).toBe('ended');
+  });
+
+  it('keeps a Premium host’s scheduled event upcoming when its free hour would have run out', async () => {
+    const started = Date.now() - 61 * 60_000;
+    seedLiveRoom({
+      startDate: new Date(started).toISOString(),
+      endDate: new Date(started + 2 * 60 * 60_000).toISOString(),
+      expiresAt: new Date(started + 2 * 60 * 60_000).toISOString(),
+    });
+    fake.store.set(`users/${host}`, { isPremium: true, premiumUntilMs: Date.now() + 24 * 60 * 60_000 });
+
+    await expect(endLiveSession({ eventId: 'e1' }, 'Bearer host-token')).resolves.toMatchObject({ status: 200 });
+
+    expect(fake.store.get('events/e1')?.status).toBe('upcoming');
+    expect(fake.store.get('eventSessions/e1')?.status).toBe('ended');
+  });
+
   it('allows a co-host to end the room', async () => {
     seedLiveRoom();
     await expect(endLiveSession({ eventId: 'e1' }, 'Bearer cohost-token')).resolves.toMatchObject({
