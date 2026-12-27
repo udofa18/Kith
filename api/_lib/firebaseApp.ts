@@ -49,11 +49,14 @@ export async function callerFromAuthHeader(
   try {
     const decoded = await firebaseApp().auth().verifyIdToken(authorization.slice(7));
     const identities = decoded.firebase?.identities ?? {};
-    const trustedProvider = Boolean(decoded.email) && (
+    // A Google sign-in is verified by Google even when a legacy Auth record lacks an email.
+    const trustedProvider =
       Array.isArray(identities['google.com']) ||
-      Array.isArray(identities['github.com']) ||
-      Array.isArray(identities['email'])
-    );
+      decoded.firebase?.sign_in_provider === 'google.com' ||
+      (Boolean(decoded.email) && (
+        Array.isArray(identities['github.com']) ||
+        Array.isArray(identities['email'])
+      ));
     return { uid: decoded.uid, emailVerified: decoded.email_verified === true || trustedProvider };
   } catch {
     return null;

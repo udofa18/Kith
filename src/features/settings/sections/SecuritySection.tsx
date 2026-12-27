@@ -6,19 +6,25 @@ import { auth } from '../../../firebase';
 import { Button } from '../../../components/ui/Button';
 import { Field, Input } from '../../../components/ui/Input';
 import { SettingNote, SettingRow, SettingsSection } from '../components/controls';
+import { userEmailAddress, userProviderIds } from '../../../lib/authIdentity';
 import type { SectionProps } from './types';
 
-export default function SecuritySection(_props: SectionProps) {
+export default function SecuritySection({ profile }: SectionProps) {
   const user = auth.currentUser;
   const [passwords, setPasswords] = useState({ current: '', next: '', confirm: '' });
   const [saving, setSaving] = useState(false);
 
-  const providers =
-    user && user.providerData.length > 0
-      ? user.providerData.map((provider) => ({ id: provider.providerId, email: provider.email }))
-      : user
-        ? [{ id: 'password', email: user.email }]
-        : [];
+  const accountEmail = userEmailAddress(user, typeof profile?.email === 'string' ? profile.email : null);
+  const providerIds = userProviderIds(user, Array.isArray(profile?.providers) ? profile.providers : []);
+  const providers = providerIds.length > 0
+    ? providerIds.map((id) => ({
+        id,
+        email: user?.providerData.find((provider) => provider.providerId === id)?.email
+          || (id === 'password' || id === 'email' ? accountEmail : undefined),
+      }))
+    : user && accountEmail
+      ? [{ id: 'password', email: accountEmail }]
+      : [];
   const hasPasswordProvider = providers.some((provider) => provider.id === 'password');
 
   const changePassword = async (event: React.FormEvent) => {

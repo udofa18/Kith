@@ -6,6 +6,10 @@ import { signOut } from 'firebase/auth';
 import { auth } from '../../../firebase';
 import { AuthService } from '../../../lib/auth-service';
 import {
+  userEmailAddress,
+  userProviderIds,
+} from '../../../lib/authIdentity';
+import {
   notifyVerificationChanged,
   refreshEmailVerification,
   resendVerificationEmail,
@@ -38,7 +42,12 @@ export default function AccountSection({ settings, update, profile, updateProfil
 
   const user = auth.currentUser;
   const verified = useEmailVerified();
-  const hasEmail = Boolean(user?.email);
+  const providers = userProviderIds(user, Array.isArray(profile?.providers) ? profile.providers : []);
+  const isGoogleAccount = providers.includes('google.com');
+  // Legacy Google accounts may have lost the address on the Auth record; fall back to provider/profile.
+  const accountEmail = userEmailAddress(user, typeof profile?.email === 'string' ? profile.email : null);
+  const isVerified = verified || isGoogleAccount;
+  const hasEmail = Boolean(accountEmail);
   const cooldown = useResendCooldown(user?.uid);
   const [resending, setResending] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -50,7 +59,7 @@ export default function AccountSection({ settings, update, profile, updateProfil
     setResending(true);
     const result = await resendVerificationEmail();
     setResending(false);
-    if (result.ok) toast.success(`Verification email sent to ${user?.email}`);
+    if (result.ok) toast.success(`Verification email sent to ${accountEmail}`);
     else toast.error(result.error || 'Could not send the verification email.');
   };
 
@@ -124,26 +133,26 @@ export default function AccountSection({ settings, update, profile, updateProfil
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted-foreground">Email address</p>
-            <p className="truncate text-sm font-semibold text-foreground">{user?.email || 'No email on this account'}</p>
+            <p className="truncate text-sm font-semibold text-foreground">{accountEmail || 'No email on this account'}</p>
           </div>
           {hasEmail && (
             <span
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-pill border px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] ${
-                verified
+                isVerified
                   ? 'border-success/40 bg-success/10 text-success'
                   : 'border-warning/40 bg-warning/10 text-warning'
               }`}
             >
               <ShieldCheck size={12} />
-              {verified ? 'Verified' : 'Unverified'}
+              {isVerified ? 'Verified' : 'Unverified'}
             </span>
           )}
         </div>
 
-        {hasEmail && !verified && (
+        {hasEmail && !isVerified && (
           <div className="border-t border-border py-4">
             <p className="text-sm text-muted-foreground">
-              We sent a verification link to <span className="font-medium text-foreground">{user?.email}</span>. Open
+              We sent a verification link to <span className="font-medium text-foreground">{accountEmail}</span>. Open
               it, then confirm below. Until then you can browse Kith, but posting, commenting, messaging, selling and
               payouts need a verified email.
             </p>
@@ -171,16 +180,23 @@ export default function AccountSection({ settings, update, profile, updateProfil
           </div>
         )}
 
-        {hasEmail && verified && (
+        {hasEmail && isVerified && (
           <SettingNote tone="success">
             Your email is verified. You can post, comment, message, sell and request payouts.
           </SettingNote>
         )}
 
-        {!hasEmail && (
+        {!hasEmail && isGoogleAccount && (
+          <SettingNote tone="success">
+            You sign in with Google. Your Google account is already verified, so there is no email or password to set
+            up here.
+          </SettingNote>
+        )}
+
+        {!hasEmail && !isGoogleAccount && (
           <div className="border-t border-border py-4">
             <p className="text-sm text-muted-foreground">
-              {user?.providerData.some((provider) => provider.providerId === 'github.com')
+              {providers.includes('github.com')
                 ? "Your GitHub account didn't share an email with Kith. Add one below and we'll send a verification link."
                 : "This account doesn't have an email address yet. Add one below and we'll send a verification link."}
             </p>

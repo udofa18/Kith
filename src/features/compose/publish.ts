@@ -255,7 +255,7 @@ export async function publishPost(
     // signing in, force a token refresh so the write carries the updated claim.
     try {
       const token = await user.getIdTokenResult();
-      if (token.claims.email_verified !== true && user.emailVerified) {
+      if (token.claims.email_verified !== true && isEmailVerified()) {
         await user.getIdToken(true);
       }
     } catch {

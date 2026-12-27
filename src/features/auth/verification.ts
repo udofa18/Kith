@@ -7,26 +7,14 @@
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { toast } from 'react-hot-toast';
-import { sendEmailVerification, type User } from 'firebase/auth';
+import { sendEmailVerification } from 'firebase/auth';
 import { auth } from '../../firebase';
+import { userEmailIsVerified } from '../../lib/authIdentity';
+
+export { userEmailIsVerified };
 
 export const RESEND_COOLDOWN_MS = 60_000;
 const cooldownKey = (uid: string) => `kith:verify-email-sent:${uid}`;
-
-/**
- * Sign-in methods whose email is trusted automatically: Google/GitHub verify the address with the
- * provider, and email/password accounts are treated as verified at sign-up (no inbox link step).
- * Firebase does not always set `emailVerified` on the user record / ID token for these, so they
- * count as verified whenever they carry an email. This matches the `isEmailVerified()` rule.
- */
-const TRUSTED_EMAIL_PROVIDERS = new Set(['google.com', 'github.com', 'password']);
-
-export function userEmailIsVerified(user: Pick<User, 'email' | 'emailVerified' | 'providerData'> | null | undefined): boolean {
-  if (!user) return false;
-  if (user.emailVerified === true) return true;
-  if (!user.email) return false;
-  return user.providerData.some((provider) => TRUSTED_EMAIL_PROVIDERS.has(provider.providerId));
-}
 
 const listeners = new Set<() => void>();
 
@@ -84,7 +72,7 @@ let pendingAutoVerify: { uid: string; promise: Promise<boolean> } | null = null;
  */
 export function autoVerifyAccountEmail(): Promise<boolean> {
   const user = auth.currentUser;
-  if (!user?.email) return Promise.resolve(false);
+  if (!user) return Promise.resolve(false);
   if (user.emailVerified === true) return Promise.resolve(true);
   if (pendingAutoVerify?.uid === user.uid) return pendingAutoVerify.promise;
 

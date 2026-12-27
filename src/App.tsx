@@ -357,7 +357,7 @@ export default function App() {
       notifyVerificationChanged();
       if (user) {
         // Accounts created before automatic verification existed get verified on their next load.
-        if (user.email && !user.emailVerified) void autoVerifyAccountEmail();
+        if (!user.emailVerified) void autoVerifyAccountEmail();
         // Start reminders
         reminderService.start();
         prefetchFeedExperienceData(user.uid);
