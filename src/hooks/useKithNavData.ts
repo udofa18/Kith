@@ -11,7 +11,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType, isAuthError, isFirestoreQuotaError } from '../firebase';
 import { isDirectMessageType } from '../lib/notificationTaxonomy';
-import { getUserProfile } from '../lib/firestoreCache';
+import { getCommunity } from '../lib/firestoreCache';
 import { firestoreRead } from '../lib/firestoreMonitor';
 
 /**
@@ -21,8 +21,8 @@ import { firestoreRead } from '../lib/firestoreMonitor';
  * Optimizations:
  * - useEffect depends on `user.uid` (string) instead of the `user` object
  *   reference, preventing re-subscription on every parent render.
- * - Community profiles are fetched through the shared profile cache
- *   (getUserProfile) instead of N separate getDoc calls.
+ * - Community documents are fetched through the shared community cache
+ *   (getCommunity) instead of N separate getDoc calls.
  * - Conversations and channel-stats listeners remain real-time because
  *   unread counts genuinely need live updates, but each is cleaned up on
  *   unmount and quota exhaustion degrades gracefully (empty state rather
@@ -63,11 +63,11 @@ export function useKithNavData(user: any) {
         try {
           const communityIds = snapshot.docs.map((d) => d.ref.parent.parent!.id);
 
-          // Fetch community docs through the deduplicated profile cache so a
+          // Fetch community docs through the deduplicated community cache so a
           // community shown in the sidebar and in a card shares one read.
           const communitiesData = await Promise.all(
             communityIds.map(async (id) => {
-              const data = await firestoreRead(`nav:community:${id}`, () => getUserProfile(id));
+              const data = await firestoreRead(`nav:community:${id}`, () => getCommunity(id));
               return data ? { id, ...data } : null;
             }),
           );

@@ -38,23 +38,53 @@ interface CacheEntry<T> {
 }
 
 const profileCache = new Map<string, CacheEntry<any>>();
+const communityCache = new Map<string, CacheEntry<any>>();
 
-/** Fetch a user profile, deduplicating concurrent calls and caching the result. */
-export async function getUserProfile(uid: string): Promise<Record<string, unknown> | null> {
-  if (!uid) return null;
+async function cachedRead<T>(
+  cache: Map<string, CacheEntry<T>>,
+  key: string,
+  feature: string,
+  load: () => Promise<T | null>,
+): Promise<T | null> {
+  if (!key) return null;
   const now = Date.now();
-  const entry = profileCache.get(uid);
+  const entry = cache.get(key);
 
   if (entry && now - entry.fetchedAt < PROFILE_STALE_MS && entry.data !== undefined) {
     return entry.data;
   }
 
-  // Single-flight: if a fetch is already in flight for this uid, share it.
+  // Single-flight: if a fetch is already in flight for this key, share it.
   if (entry && entry.promise) {
     return entry.promise;
   }
 
-  const promise = firestoreRead(`profile:getUserProfile:${uid}`, async () => {
+  const promise = firestoreRead(feature, load);
+  cache.set(key, { data: null, fetchedAt: now, promise });
+
+  try {
+    const result = await promise;
+    const stored = cache.get(key);
+    if (stored) {
+      stored.data = result;
+      stored.fetchedAt = Date.now();
+      stored.promise = null;
+    }
+    return result;
+  } catch (err) {
+    // On failure remove the in-flight promise so the next call retries.
+    const stored = cache.get(key);
+    if (stored && stored.promise === promise) {
+      stored.promise = null;
+      stored.fetchedAt = 0;
+    }
+    throw err;
+  }
+}
+
+/** Fetch a user profile, deduplicating concurrent calls and caching the result. */
+export function getUserProfile(uid: string): Promise<Record<string, unknown> | null> {
+  return cachedRead(profileCache, uid, `profile:getUserProfile:${uid}`, async () => {
     const useSupabase = shouldReadCollectionFromSupabase('users');
     let data: Record<string, unknown> | null = null;
 
@@ -79,27 +109,19 @@ export async function getUserProfile(uid: string): Promise<Record<string, unknow
 
     return data;
   });
+}
 
-  profileCache.set(uid, { data: null, fetchedAt: now, promise });
-
-  try {
-    const result = await promise;
-    const stored = profileCache.get(uid);
-    if (stored) {
-      stored.data = result;
-      stored.fetchedAt = Date.now();
-      stored.promise = null;
-    }
-    return result;
-  } catch (err) {
-    // On failure remove the in-flight promise so the next call retries.
-    const stored = profileCache.get(uid);
-    if (stored && stored.promise === promise) {
-      stored.promise = null;
-      stored.fetchedAt = 0;
-    }
-    throw err;
-  }
+/**
+ * Fetch a community document from `communities/{id}`.
+ *
+ * Communities are not user profiles: `getUserProfile(id)` reads `users/{id}` and returns null
+ * for a community ID, so callers that need a community must use this loader instead.
+ */
+export function getCommunity(communityId: string): Promise<Record<string, unknown> | null> {
+  return cachedRead(communityCache, communityId, `community:getCommunity:${communityId}`, async () => {
+    const snap = await getDoc(doc(db, 'communities', communityId));
+    return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+  });
 }
 
 /** Prefetch a profile without awaiting (fire-and-forget). */
@@ -113,9 +135,15 @@ export function invalidateUserProfile(uid: string): void {
   profileCache.delete(uid);
 }
 
-/** Invalidate all cached profiles. */
+/** Invalidate a cached community (call after a community write). */
+export function invalidateCommunity(communityId: string): void {
+  communityCache.delete(communityId);
+}
+
+/** Invalidate all cached profiles and communities. */
 export function clearProfileCache(): void {
   profileCache.clear();
+  communityCache.clear();
 }
 
 /** Get current cache statistics for debugging. */

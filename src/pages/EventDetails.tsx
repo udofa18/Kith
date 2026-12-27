@@ -3,7 +3,7 @@ import { useParams, Link, Navigate, useNavigate, useSearchParams } from 'react-r
 import { doc, getDoc, setDoc, deleteDoc, onSnapshot, collection, query, where, increment, updateDoc, limit } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { LoadingBot } from '../components/loading/LoadingBot';
-import { getUserProfile } from '../lib/firestoreCache';
+import { getCommunity, getUserProfile } from '../lib/firestoreCache';
 import { firestoreRead } from '../lib/firestoreMonitor';
 import { motion, AnimatePresence } from 'motion/react';
 import {
@@ -131,7 +131,7 @@ export default function EventDetails() {
         }
 
         if (data.communityId) {
-          const communityData = await firestoreRead(`event:community:${data.communityId}`, () => getUserProfile(data.communityId));
+          const communityData = await firestoreRead(`event:community:${data.communityId}`, () => getCommunity(data.communityId));
           if (communityData) {
             setCommunity({ id: data.communityId, ...communityData });
 
