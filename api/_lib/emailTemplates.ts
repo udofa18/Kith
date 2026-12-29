@@ -17,16 +17,28 @@ export interface EmailLineItem {
   quantity?: number;
 }
 
+// Mirrors the Kith design-system tokens (src/design-system/tokens.css): warm ink shell, cream
+// card, ragged ink type and coral accents. Keep these as hex values for broad email-client support.
 const BRAND = {
-  background: '#f4eee3',
-  card: '#fffdf8',
+  background: '#0e0b13',
+  card: '#f7f2e8',
   text: '#211a28',
-  muted: '#6b6274',
-  border: '#e7dfd2',
-  accent: '#ff6b4a',
+  muted: '#6f6674',
+  border: '#e2d8c8',
+  accent: '#c9452a',
+  accentBright: '#ff6b4a',
   accentDark: '#171120',
-  soft: '#fff4ee',
+  soft: '#fffaf2',
+  footer: '#f1e9dc',
 };
+
+const FONT_SANS = "'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+const FONT_DISPLAY = "'Space Grotesk','Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+
+function emailLogoUrl(): string {
+  const base = (process.env.APP_URL || 'https://kithhq.app').replace(/\/+$/, '');
+  return `${base}/logo.jpg`;
+}
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '')
@@ -86,7 +98,7 @@ interface LayoutInput {
 function layout({ preheader, heading, intro, bodyHtml, cta, footnote, footnoteHtml }: LayoutInput): string {
   const introHtml = intro ? `<p style="margin:0 0 16px;font-size:15px;line-height:1.65;color:${BRAND.text};">${escapeHtml(intro)}</p>` : '';
   const ctaHtml = cta
-    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:26px 0 8px;"><tr><td style="border-radius:10px;background:${BRAND.accentDark};"><a href="${escapeHtml(cta.url)}" style="display:inline-block;padding:13px 22px;font-size:14px;font-weight:700;color:#f7f2e8;text-decoration:none;border-radius:10px;">${escapeHtml(cta.label)}</a></td></tr></table>`
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:26px 0 8px;"><tr><td style="border-radius:999px;background:${BRAND.accentDark};"><a href="${escapeHtml(cta.url)}" style="display:inline-block;padding:13px 24px;font-family:${FONT_SANS};font-size:14px;font-weight:700;color:${BRAND.card};text-decoration:none;border-radius:999px;">${escapeHtml(cta.label)}</a></td></tr></table>`
     : '';
   const footnoteHtmlBlock = footnote
     ? `<p style="margin:18px 0 0;font-size:12px;line-height:1.6;color:${BRAND.muted};">${escapeHtml(footnote)}</p>`
@@ -94,31 +106,42 @@ function layout({ preheader, heading, intro, bodyHtml, cta, footnote, footnoteHt
   const extraFooterHtml = footnoteHtml
     ? `<p style="margin:10px 0 0;font-size:12px;line-height:1.6;color:${BRAND.muted};">${footnoteHtml}</p>`
     : '';
+  const logoUrl = escapeHtml(emailLogoUrl());
 
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light only">
+<meta name="supported-color-schemes" content="light only">
 <title>${escapeHtml(heading)}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
 </head>
-<body style="margin:0;padding:0;background:${BRAND.background};font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:${BRAND.text};">
+<body style="margin:0;padding:0;background:${BRAND.background};font-family:${FONT_SANS};color:${BRAND.text};-webkit-font-smoothing:antialiased;">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;">${escapeHtml(preheader)}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${BRAND.background};padding:28px 14px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${BRAND.background};padding:32px 14px;">
 <tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:${BRAND.card};border:1px solid ${BRAND.border};border-radius:18px;overflow:hidden;">
-<tr><td style="padding:26px 30px 8px;">
-<span style="display:inline-block;font-size:20px;font-weight:800;letter-spacing:-0.04em;color:${BRAND.accentDark};">kith</span>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:${BRAND.card};border-radius:26px;overflow:hidden;">
+<tr><td style="padding:22px 30px;background:${BRAND.accentDark};">
+<table role="presentation" cellpadding="0" cellspacing="0"><tr>
+<td width="38" height="38" align="center" valign="middle" style="width:38px;height:38px;border-radius:11px;background:${BRAND.card};overflow:hidden;">
+<img src="${logoUrl}" width="28" height="30" alt="Kith" style="display:block;width:28px;height:30px;border:0;outline:none;text-decoration:none;">
+</td>
+<td style="padding-left:10px;font-family:${FONT_DISPLAY};font-size:22px;font-weight:600;letter-spacing:-0.05em;color:${BRAND.card};">kith</td>
+</tr></table>
 </td></tr>
-<tr><td style="padding:8px 30px 30px;">
-<h1 style="margin:0 0 16px;font-size:23px;line-height:1.25;letter-spacing:-0.03em;color:${BRAND.text};">${escapeHtml(heading)}</h1>
+<tr><td style="padding:26px 30px 30px;background:${BRAND.card};">
+<h1 style="margin:0 0 16px;font-family:${FONT_DISPLAY};font-size:25px;font-weight:600;line-height:1.15;letter-spacing:-0.04em;color:${BRAND.text};">${escapeHtml(heading)}</h1>
 ${introHtml}
 ${bodyHtml || ''}
 ${ctaHtml}
 ${footnoteHtmlBlock}
 ${extraFooterHtml}
 </td></tr>
-<tr><td style="padding:16px 30px;border-top:1px solid ${BRAND.border};font-size:11px;line-height:1.6;color:${BRAND.muted};">
+<tr><td style="padding:18px 30px;border-top:1px solid ${BRAND.border};background:${BRAND.footer};font-family:${FONT_SANS};font-size:11px;line-height:1.6;color:${BRAND.muted};">
 Kith — a home for the people you choose.
 </td></tr>
 </table>

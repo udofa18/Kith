@@ -48,6 +48,7 @@ const ENV_KEYS = [
   'NOTIX_REPLY_TO',
   'NOTIX_DRY_RUN',
   'NOTIX_API_URL',
+  'APP_URL',
 ] as const;
 
 const originalEnv: Record<string, string | undefined> = {};
@@ -68,6 +69,7 @@ beforeEach(() => {
   delete process.env.NOTIX_REPLY_TO;
   delete process.env.NOTIX_DRY_RUN;
   delete process.env.NOTIX_API_URL;
+  process.env.APP_URL = 'https://kith.test';
   mocks.set.mockClear();
   mocks.get.mockClear();
   mocks.doc.mockClear();
@@ -276,6 +278,17 @@ describe('email templates', () => {
     expect(email.html).toContain('Maya&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(email.text).toContain('Hi Maya<script>alert(1)</script>,');
     expect(email.text).toContain('https://kith.test/feed');
+  });
+
+  it('brands the layout with the Kith logo and design-system colours', () => {
+    const email = welcomeEmail({ name: 'Maya', appUrl: 'https://kith.test' });
+    expect(email.html).toContain('src="https://kith.test/logo.jpg"');
+    expect(email.html).toContain('alt="Kith"');
+    expect(email.html).toContain('width="28" height="30"');
+    expect(email.html).toContain('background:#0e0b13');
+    expect(email.html).toContain('background:#f7f2e8');
+    expect(email.html).toContain("Space Grotesk");
+    expect(email.html).toContain('Plus Jakarta Sans');
   });
 
   it('renders order receipts with totals, items and html + text', () => {
