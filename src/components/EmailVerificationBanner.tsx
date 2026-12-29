@@ -40,7 +40,7 @@ export default function EmailVerificationBanner() {
         {user.email ? (
           <>
             {' '}
-            We sent a link to <span className="font-medium">{user.email}</span>.
+            We sent a 6-digit code and link to <span className="font-medium">{user.email}</span>.
           </>
         ) : (
           ' Add an email address to get started.'
@@ -53,11 +53,14 @@ export default function EmailVerificationBanner() {
           disabled={sending || cooldown > 0}
           className="font-semibold text-primary underline-offset-2 hover:underline disabled:cursor-not-allowed disabled:no-underline disabled:opacity-60"
         >
-          {sending ? 'Sending…' : cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend email'}
+          {sending ? 'Sending…' : cooldown > 0 ? `Resend in ${cooldown}s` : 'Send new code'}
         </button>
       ) : null}
-      <Link to="/settings?tab=account" className="font-semibold text-primary underline-offset-2 hover:underline">
-        {user.email ? 'Verify now' : 'Add email'}
+      <Link
+        to={user.email ? '/verify-email' : '/settings?tab=account'}
+        className="font-semibold text-primary underline-offset-2 hover:underline"
+      >
+        {user.email ? 'Enter code' : 'Add email'}
       </Link>
     </div>
   );

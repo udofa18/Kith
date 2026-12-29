@@ -2,6 +2,7 @@ import { db } from '../firebase';
 import { collection, addDoc, doc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { appCategoryForType, settingsCategoryForType } from './notificationTaxonomy';
 import { isPauseActive } from './notificationPreferences';
+import { notifyEmailActivity } from './emailClient';
 
 export type NotificationType = 
   | 'like' | 'comment' | 'mention' | 'message' | 'message_request' | 'xp_gift' | 'challenge' | 'channel_mention' 
@@ -54,37 +55,58 @@ export async function createNotification({
   // Respect the recipient's notification matrix before writing anything. This is
   // best-effort in the client; the rules remain the security boundary.
   // System notices are account-critical and always land in-app.
+  let allowInApp = true;
   try {
     if (type !== 'system') {
       const recipient = await getDoc(doc(db, 'users', recipientId)).catch(() => null);
       const preferences = recipient?.data()?.settings?.notifications;
-      if (preferences?.matrix?.[settingsCategory]?.inApp === false) return;
-      // "Pause everything" is a temporary break from non-security activity.
+      allowInApp = preferences?.matrix?.[settingsCategory]?.inApp !== false;
+      // "Pause everything" is a temporary break from all non-security activity.
       if (isPauseActive(preferences?.pauseUntil)) return;
     }
   } catch {
     /* never block the action that produced the notification */
   }
 
-  try {
-    await addDoc(collection(db, 'notifications'), {
+  let notificationRefId: string | null = null;
+  if (allowInApp) {
+    try {
+      const notificationRef = await addDoc(collection(db, 'notifications'), {
+        recipientId,
+        senderId: senderId || 'system',
+        senderName: senderName || 'System',
+        senderUsername: senderUsername || '',
+        senderPhoto: senderPhoto || '',
+        type,
+        category: finalCategory,
+        priority,
+        content,
+        relatedId: relatedId || '',
+        communityId: communityId || '',
+        channelId: channelId || '',
+        ...(liveInvite ? { liveInvite: true } : {}),
+        read: false,
+        createdAt: serverTimestamp()
+      });
+      notificationRefId = notificationRef.id;
+    } catch (error) {
+      console.error("Error creating notification:", error);
+      return;
+    }
+  }
+
+  // Email is best-effort and preference-checked on the server (its own `email` column), so a
+  // member with in-app off but email on still gets the email. The notification id makes the
+  // send idempotent across retries. System notices are in-app only.
+  if (type !== 'system') {
+    notifyEmailActivity({
+      eventId: notificationRefId || undefined,
       recipientId,
-      senderId: senderId || 'system',
-      senderName: senderName || 'System',
-      senderUsername: senderUsername || '',
-      senderPhoto: senderPhoto || '',
       type,
-      category: finalCategory,
-      priority,
       content,
-      relatedId: relatedId || '',
-      communityId: communityId || '',
-      channelId: channelId || '',
-      ...(liveInvite ? { liveInvite: true } : {}),
-      read: false,
-      createdAt: serverTimestamp()
+      senderName: senderName || 'System',
+      relatedId,
+      communityId,
     });
-  } catch (error) {
-    console.error("Error creating notification:", error);
   }
 }

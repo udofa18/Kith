@@ -49,7 +49,31 @@ import {
   reconcileCommunityMemberships,
 } from './communityBilling.js';
 import { ensureFirebaseRoleClaim } from './authClaims.js';
-import { autoVerifyCallerEmail } from './emailVerification.js';
+import {
+  confirmEmailVerificationToken,
+  requestOrConfirmEmailVerification,
+} from './emailVerification.js';
+import { handleNotixWebhook } from './emailWebhook.js';
+import {
+  processBoostExpiryEmails,
+  processEmailDigests,
+  processEmailJobs,
+  processEventReminderEmails,
+} from './emailJobs.js';
+import {
+  handleEmailAccount,
+  handleEmailArticle,
+  handleEmailCampaign,
+  handleEmailEvent,
+  handleEmailNotify,
+  handleEmailProduct,
+  handleEmailReport,
+  handleEmailSecurity,
+  handleEmailSupport,
+  handleEmailUnsubscribe,
+  handleEmailWelcome,
+  handlePasswordReset,
+} from './emailRoutes.js';
 import { registerGithubRoutes } from './github.js';
 import { firebaseApp } from './firebaseApp.js';
 import {
@@ -116,6 +140,14 @@ export function createApiApp() {
       req.body as Buffer,
       Array.isArray(authorization) ? authorization[0] : authorization,
     );
+    res.status(status).json(body);
+  });
+
+  // Notix signs `timestamp.rawBody`, so this route also needs the untouched request bytes.
+  app.post('/api/email/webhook', express.raw({ type: '*/*' }), async (req, res) => {
+    const signature = req.headers['x-notix-signature'];
+    const timestamp = req.headers['x-notix-timestamp'];
+    const { status, body } = await handleNotixWebhook(req.body as Buffer, signature, timestamp);
     res.status(status).json(body);
   });
 
@@ -211,10 +243,116 @@ export function createApiApp() {
     res.status(status).json(body);
   });
 
-  // Email/password and OAuth sign-ups are verified automatically (see emailVerification.ts).
+  // Real email verification: no body sends a Notix code/link; body { code } or { token } confirms.
   app.post('/api/auth/verify-email', async (req, res) => {
-    const { status, body } = await autoVerifyCallerEmail(req.headers.authorization);
+    const { status, body } = await requestOrConfirmEmailVerification(
+      req.body ?? {},
+      req.headers.authorization,
+    );
     res.status(status).json(body);
+  });
+  app.get('/api/auth/verify-email', async (req, res) => {
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const { status, body } = token
+      ? await confirmEmailVerificationToken(token)
+      : { status: 400, body: { error: 'Verification token is required' } };
+    res.status(status).json(body);
+  });
+
+  // Password reset via Notix (public, anti-enumeration; see emailRoutes.ts).
+  app.post('/api/auth/password-reset', async (req, res) => {
+    const { status, body } = await handlePasswordReset(req.body ?? {}, req.headers.origin);
+    res.status(status).json(body);
+  });
+
+  // Email endpoints (authenticated with the caller's Firebase ID token unless noted).
+  app.post('/api/email/welcome', async (req, res) => {
+    const { status, body } = await handleEmailWelcome(req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/email/security', async (req, res) => {
+    const { status, body } = await handleEmailSecurity(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/email/notify', async (req, res) => {
+    const { status, body } = await handleEmailNotify(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/email/support', async (req, res) => {
+    const { status, body } = await handleEmailSupport(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/email/event', async (req, res) => {
+    const { status, body } = await handleEmailEvent(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/email/product', async (req, res) => {
+    const { status, body } = await handleEmailProduct(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/email/article', async (req, res) => {
+    const { status, body } = await handleEmailArticle(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/email/campaign', async (req, res) => {
+    const { status, body } = await handleEmailCampaign(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/email/account', async (req, res) => {
+    const { status, body } = await handleEmailAccount(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/email/report', async (req, res) => {
+    const { status, body } = await handleEmailReport(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  // One-click activity email unsubscribe (public, HMAC-signed token).
+  app.get('/api/email/unsubscribe', async (req, res) => {
+    const token = typeof req.query.token === 'string' ? req.query.token : '';
+    const { status, body } = await handleEmailUnsubscribe(token);
+    res.status(status).json(body);
+  });
+  app.post('/api/email/unsubscribe', async (req, res) => {
+    const token =
+      typeof req.body?.token === 'string'
+        ? req.body.token
+        : typeof req.query.token === 'string'
+          ? req.query.token
+          : '';
+    const { status, body } = await handleEmailUnsubscribe(token);
+    res.status(status).json(body);
+  });
+  // Email engagement jobs. These also run inside the nightly reconcile cron; the endpoints exist
+  // for an external scheduler (e.g. every 15 minutes for quiet-hours/event reminders).
+  app.get('/api/email/digest', async (req, res) => {
+    const denied = cronDenied(req);
+    if (denied) return sendDenied(res, denied);
+    const result = await processEmailDigests();
+    res.status(result.ok ? 200 : 500).json(result);
+  });
+  app.post('/api/email/digest', async (req, res) => {
+    const denied = cronDenied(req);
+    if (denied) return sendDenied(res, denied);
+    const result = await processEmailDigests();
+    res.status(result.ok ? 200 : 500).json(result);
+  });
+  app.get('/api/email/reminders', async (req, res) => {
+    const denied = cronDenied(req);
+    if (denied) return sendDenied(res, denied);
+    const [reminders, boosts] = await Promise.all([
+      processEventReminderEmails(),
+      processBoostExpiryEmails(),
+    ]);
+    res.status(reminders.ok && boosts.ok ? 200 : 500).json({ ok: reminders.ok && boosts.ok, reminders, boosts });
+  });
+  app.post('/api/email/reminders', async (req, res) => {
+    const denied = cronDenied(req);
+    if (denied) return sendDenied(res, denied);
+    const [reminders, boosts] = await Promise.all([
+      processEventReminderEmails(),
+      processBoostExpiryEmails(),
+    ]);
+    res.status(reminders.ok && boosts.ok ? 200 : 500).json({ ok: reminders.ok && boosts.ok, reminders, boosts });
   });
 
   // GitHub stats for member profiles (see api/_lib/github.ts).
@@ -347,22 +485,30 @@ export function createApiApp() {
   app.get('/api/payments/community/reconcile', async (req, res) => {
     const denied = cronDenied(req);
     if (denied) return sendDenied(res, denied);
-    const [community, premium] = await Promise.all([
+    const [community, premium, email] = await Promise.all([
       reconcileCommunityMemberships(),
       reconcilePlatformSubscriptions(),
+      processEmailJobs().catch((error) => {
+        console.error('Email jobs failed during reconcile:', error);
+        return null;
+      }),
     ]);
     const status = community.status !== 200 ? community.status : premium.status;
-    res.status(status).json({ ...community.body, premium: premium.body });
+    res.status(status).json({ ...community.body, premium: premium.body, email: email ?? { ok: false } });
   });
   app.post('/api/payments/community/reconcile', async (req, res) => {
     const denied = cronDenied(req);
     if (denied) return sendDenied(res, denied);
-    const [community, premium] = await Promise.all([
+    const [community, premium, email] = await Promise.all([
       reconcileCommunityMemberships(),
       reconcilePlatformSubscriptions(),
+      processEmailJobs().catch((error) => {
+        console.error('Email jobs failed during reconcile:', error);
+        return null;
+      }),
     ]);
     const status = community.status !== 200 ? community.status : premium.status;
-    res.status(status).json({ ...community.body, premium: premium.body });
+    res.status(status).json({ ...community.body, premium: premium.body, email: email ?? { ok: false } });
   });
   app.get('/api/payments/download', async (req, res) => {
     const productId = typeof req.query.productId === 'string' ? req.query.productId : '';

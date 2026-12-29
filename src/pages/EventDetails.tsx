@@ -37,6 +37,7 @@ import { setOptions, importLibrary } from '@googlemaps/js-api-loader';
 import { toast } from 'react-hot-toast';
 
 import { formatDate } from '../lib/utils';
+import { notifyEventUpdate } from '../lib/emailClient';
 import { isEnded, isLive, isPromoted, isSessionEnded } from '../lib/eventRanking';
 import UserHoverCard from '../components/UserHoverCard';
 import HostTag from '../components/live/HostTag';
@@ -362,6 +363,8 @@ export default function EventDetails() {
     if (!isHost || !eventId) return;
     setDeleting(true);
     try {
+      // Tell attendees before the event document disappears; the endpoint needs it for details.
+      await notifyEventUpdate({ eventId, kind: 'cancelled' }).catch(() => undefined);
       await deleteDoc(doc(db, 'events', eventId));
       toast.success('Event deleted successfully');
       navigate(eventsHref);

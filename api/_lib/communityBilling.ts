@@ -11,6 +11,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import { supabaseAdmin } from './supabaseAdmin.js';
 import { firestoreAdmin, uidFromAuthHeader } from './firebaseApp.js';
 import * as paystack from './paystack.js';
+import { notifyMembershipReminder } from './emails.js';
 
 export interface BillingResult {
   status: number;
@@ -574,7 +575,7 @@ interface ReminderContext {
 
 async function sendMembershipReminder(
   ctx: ReminderContext,
-  stage: '7d' | '3d' | '1d' | 'expired' | 'grace_end',
+  stage: '7d' | '3d' | '1d' | 'expired' | 'grace_end' | 'retry',
 ): Promise<boolean> {
   const fs = firestoreAdmin();
   const docId = reminderDocId(ctx.communityId, ctx.memberId, stage, ctx.periodEnd);
@@ -602,6 +603,9 @@ async function sendMembershipReminder(
     priority = stage === '1d' ? 'high' : 'normal';
   } else if (stage === 'expired') {
     content = `Your payment for ${ctx.communityName} did not go through. Renew before ${graceLabel} to keep access.`;
+    priority = 'high';
+  } else if (stage === 'retry') {
+    content = `We still could not collect your payment for ${ctx.communityName}. Update your payment before ${graceLabel} to keep access.`;
     priority = 'high';
   } else {
     content = `Your membership to ${ctx.communityName} has ended. Renew to rejoin the community.`;
@@ -637,6 +641,23 @@ async function sendMembershipReminder(
         },
         { merge: true },
       );
+    }
+    // Transactional renewal/dunning email (deduped per reminder doc id, bypasses activity prefs).
+    try {
+      await notifyMembershipReminder({
+        reminderId: docId,
+        memberId: ctx.memberId,
+        communityId: ctx.communityId,
+        communityName: ctx.communityName,
+        stage,
+        amountCents: ctx.amountCents,
+        currency: ctx.currency,
+        periodEnd: ctx.periodEnd,
+        accessUntil: ctx.accessUntil,
+        nonRenewing: ctx.nonRenewing,
+      });
+    } catch (emailError) {
+      console.warn('Membership reminder email skipped:', emailError);
     }
     return true;
   } catch (e) {
@@ -816,7 +837,14 @@ export async function reconcileCommunityMemberships(): Promise<BillingResult> {
           );
           if (updated) {
             result.movedToGrace += 1;
-            if (!quiet && (await sendMembershipReminder(ctx, 'expired'))) result.remindersSent += 1;
+            if (!quiet) {
+              let reminded = await sendMembershipReminder(ctx, 'expired');
+              // If the initial failure notice already went out, send one retry near the end of grace.
+              if (!reminded && accessUntilMs - now <= DAY) {
+                reminded = await sendMembershipReminder(ctx, 'retry');
+              }
+              if (reminded) result.remindersSent += 1;
+            }
           }
           continue;
         }

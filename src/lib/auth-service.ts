@@ -16,13 +16,69 @@ import {
 } from 'firebase/auth';
 import { doc, updateDoc } from 'firebase/firestore';
 import { auth, db, googleProvider, githubProvider } from '../firebase';
-import { autoVerifyAccountEmail } from '../features/auth/verification';
+import { sendVerificationEmailIfNeeded } from '../features/auth/verification';
 import { usersRepository } from '../services/db/usersRepository';
 import {
   disconnectGithubProfile,
   syncGithubProfile,
   type GithubProfile,
 } from '../features/profile/github';
+import { reportSignInContext, requestWelcomeEmail, sendSecurityAlert } from './emailClient';
+
+const DEVICE_ID_KEY = 'kith_device_id';
+const KNOWN_DEVICES_KEY = 'kith_known_devices_v1';
+
+function browserDeviceId(): string | null {
+  try {
+    let id = localStorage.getItem(DEVICE_ID_KEY);
+    if (!id) {
+      id =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+      localStorage.setItem(DEVICE_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+/** Records this browser for the account and reports whether it had not been seen before. */
+function isNewBrowserForAccount(uid: string): boolean {
+  const deviceId = browserDeviceId();
+  if (!deviceId) return false;
+  try {
+    const raw = localStorage.getItem(KNOWN_DEVICES_KEY);
+    const map = raw && typeof raw === 'object' ? JSON.parse(raw) : {};
+    const known: unknown = map && typeof map === 'object' ? map[uid] : null;
+    const list = Array.isArray(known) ? known.map(String) : [];
+    if (list.includes(deviceId)) return false;
+    map[uid] = [...list, deviceId].slice(-20);
+    localStorage.setItem(KNOWN_DEVICES_KEY, JSON.stringify(map));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isFreshAccount(user: { metadata?: { creationTime?: string; lastSignInTime?: string } }): boolean {
+  const created = Date.parse(user?.metadata?.creationTime || '');
+  const last = Date.parse(user?.metadata?.lastSignInTime || '');
+  if (!Number.isFinite(created) || !Number.isFinite(last)) return false;
+  return Math.abs(last - created) < 60_000;
+}
+
+/** Fires a one-time new-device security alert when an existing member signs in from a new browser. */
+function alertOnNewDevice(user: { uid: string; metadata?: { creationTime?: string; lastSignInTime?: string } }): void {
+  try {
+    const seenBefore = !isNewBrowserForAccount(user.uid);
+    if (seenBefore || isFreshAccount(user)) return;
+    void sendSecurityAlert('sign_in_new_device');
+  } catch {
+    /* email must never block sign-in */
+  }
+}
 
 export interface AuthUser {
   uid: string;
@@ -57,7 +113,11 @@ export class AuthService {
     try {
       const result = await signInWithPopup(auth, provider);
       await this.syncUser(result.user);
-      await autoVerifyAccountEmail();
+      sendVerificationEmailIfNeeded();
+      // Idempotent on the server: only the first sign-in for a member sends the welcome email.
+      void requestWelcomeEmail();
+      void reportSignInContext();
+      alertOnNewDevice(result.user);
       // GitHub sign-in carries a fresh OAuth token; use it once to refresh the profile stats.
       if (provider.providerId === 'github.com') {
         const accessToken = GithubAuthProvider.credentialFromResult(result)?.accessToken;
@@ -87,15 +147,19 @@ export class AuthService {
     const result = await createUserWithEmailAndPassword(auth, email, pass);
     await updateProfile(result.user, { displayName: name });
     await this.syncUser(result.user);
-    // Email/password accounts are verified automatically — no inbox link step.
-    await autoVerifyAccountEmail();
+    // Email/password accounts confirm a Notix 6-digit code or signed link.
+    sendVerificationEmailIfNeeded();
+    void requestWelcomeEmail();
+    void reportSignInContext();
     return result.user;
   }
 
   static async loginWithEmail(email: string, pass: string) {
     const result = await signInWithEmailAndPassword(auth, email, pass);
     await this.syncUser(result.user);
-    await autoVerifyAccountEmail();
+    sendVerificationEmailIfNeeded();
+    void reportSignInContext();
+    alertOnNewDevice(result.user);
     return result.user;
   }
 
@@ -207,7 +271,8 @@ export class AuthService {
       providers: linked.user.providerData.map((entry) => entry.providerId),
       updatedAt: new Date().toISOString(),
     });
-    await autoVerifyAccountEmail();
+    sendVerificationEmailIfNeeded();
+    void sendSecurityAlert('email_added');
     return linked.user;
   }
 

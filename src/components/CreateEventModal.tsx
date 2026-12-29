@@ -12,6 +12,7 @@ import { EVENT_THEMES, themeOf } from '../lib/eventTheme';
 import EventCard from './EventCard';
 import ModalShell, { fieldInput, fieldLabel, ghostBtn, primaryBtn } from './ui/ModalShell';
 import { normalizeSettings } from '../features/settings/preferences';
+import { notifyEventUpdate } from '../lib/emailClient';
 import { useCurrentUser } from '../contexts/CurrentUserContext';
 import {
   FREE_ROOM_MINUTES,
@@ -235,6 +236,45 @@ export default function CreateEventModal({ isOpen, onClose, communityId, eventId
         });
         const moved = before && (before.locationAddress !== update.locationAddress || before.locationName !== update.locationName);
         const retimed = before && (before.startDate !== update.startDate || before.endDate !== update.endDate);
+        if (before) {
+          const changes: string[] = [];
+          if (before.title !== update.title) changes.push('title');
+          if (before.description !== update.description) changes.push('description');
+          if (
+            before.startDate !== update.startDate ||
+            before.endDate !== update.endDate ||
+            before.timezone !== update.timezone
+          ) {
+            changes.push('date/time');
+          }
+          if (
+            before.locationName !== update.locationName ||
+            before.locationAddress !== update.locationAddress ||
+            before.isOffline !== update.isOffline
+          ) {
+            changes.push('location');
+          }
+          if (
+            before.onlineType !== update.onlineType ||
+            before.externalPlatform !== update.externalPlatform ||
+            before.externalUrl !== update.externalUrl
+          ) {
+            changes.push('joining link');
+          }
+          if (before.isPaid !== update.isPaid || before.price !== update.price || before.currency !== update.currency) {
+            changes.push('ticket price');
+          }
+          if (before.maxAttendees !== update.maxAttendees) changes.push('capacity');
+          if (before.visibility !== update.visibility) changes.push('visibility');
+          if (before.category !== update.category) changes.push('category');
+          if (changes.length > 0) {
+            notifyEventUpdate({
+              eventId,
+              kind: retimed ? 'rescheduled' : 'updated',
+              changes,
+            });
+          }
+        }
         if (moved || retimed) {
           const regs = await getDocs(collection(db, 'events', eventId, 'registrations'));
           const what = [moved && 'location', retimed && 'date/time'].filter(Boolean).join(' and ');

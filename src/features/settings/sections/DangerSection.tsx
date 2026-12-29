@@ -4,6 +4,7 @@ import { AlertTriangle, Download, LogOut, Mail, Trash2 } from 'lucide-react';
 import { signOut } from 'firebase/auth';
 import { toast } from 'react-hot-toast';
 import { auth } from '../../../firebase';
+import { sendSecurityAlert } from '../../../lib/emailClient';
 import { Button } from '../../../components/ui/Button';
 import ConfirmModal from '../../../components/ConfirmModal';
 import { SettingNote, SettingRow, SettingsSection } from '../components/controls';
@@ -21,6 +22,7 @@ export default function DangerSection({ profile }: SectionProps) {
     const body = encodeURIComponent(
       `Please delete the Kith account${email ? ` associated with ${email}` : ''}.\n\nAccount ID: ${uid}\n\nI understand this removes my profile, products and memberships and cannot be undone. I have withdrawn any creator balance.`,
     );
+    void sendSecurityAlert('account_deletion_requested');
     window.location.href = `mailto:support@kith.app?subject=${subject}&body=${body}`;
     setConfirming(false);
     toast.success('Your email app should open with the request');

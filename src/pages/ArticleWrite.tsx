@@ -37,6 +37,7 @@ import { RichTextEditor } from '../components/ui/RichTextEditor';
 import ArticleCover from '../components/articles/ArticleCover';
 import { ARTICLE_CATEGORIES, type ArticleDifficulty } from '../types/articles';
 import { plainText, wordCount } from '../components/articles/articleVisuals';
+import { notifyArticlePublished } from '../lib/emailClient';
 
 const DIFFICULTIES: ArticleDifficulty[] = ['Beginner', 'Intermediate', 'Advanced', 'Expert'];
 
@@ -255,6 +256,9 @@ export default function ArticleWrite() {
         }
 
         await setDoc(articleRef, payload, { merge: true });
+        if (isPublishing && status !== 'published') {
+          notifyArticlePublished({ articleId: id });
+        }
         setStatus(isPublishing ? 'published' : status);
         setLastSaved(new Date());
         if (notify) toast.success(isPublishing ? 'Your story is live' : 'Draft saved');

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { AuthService } from '../lib/auth-service';
+import { requestPasswordReset } from '../lib/emailClient';
 import LinkAccountModal from '../components/LinkAccountModal';
 import { AuthCredential } from 'firebase/auth';
 import KithLogo from '../components/KithLogo';
@@ -58,7 +59,7 @@ const proof = [
   { icon: ShoppingBag, label: 'Marketplace' },
 ];
 
-type Busy = null | 'google' | 'github' | 'email';
+type Busy = null | 'google' | 'github' | 'email' | 'reset';
 
 export default function AuthPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -131,6 +132,32 @@ export default function AuthPage() {
       }
     } catch (err: any) {
       setError(describeAuthError(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    const address = email.trim();
+    if (!address) {
+      setError('Enter your email address first and we will send you a reset link.');
+      return;
+    }
+    setBusy('reset');
+    setError(null);
+    try {
+      const result = await requestPasswordReset(address);
+      if (!result.ok) {
+        setError(
+          typeof result.data?.error === 'string'
+            ? result.data.error
+            : 'Could not send the reset email. Try again in a moment.',
+        );
+        return;
+      }
+      toast.success('If that email has a Kith account, a reset link is on its way.');
+    } catch {
+      setError('Could not send the reset email. Try again in a moment.');
     } finally {
       setBusy(null);
     }
@@ -513,10 +540,21 @@ export default function AuthPage() {
                           {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                         </button>
                       </div>
-                      {mode === 'signup' && (
+                      {mode === 'signup' ? (
                         <p className="mt-1.5 text-[10px] text-[#211a28]/40">
                           Six characters is plenty. You can change it later.
                         </p>
+                      ) : (
+                        <div className="mt-2 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={handleForgotPassword}
+                            disabled={loading}
+                            className="text-[11px] font-semibold text-[#c9452a] transition-colors hover:text-[#a83820] hover:underline disabled:opacity-50"
+                          >
+                            {busy === 'reset' ? 'Sending reset link…' : 'Forgot password?'}
+                          </button>
+                        </div>
                       )}
                     </div>
 

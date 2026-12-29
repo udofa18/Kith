@@ -4,6 +4,7 @@ import { toast } from 'react-hot-toast';
 import { Button } from '../../../components/ui/Button';
 import ConfirmModal from '../../../components/ConfirmModal';
 import { clearRecentSearches } from '../../search/api';
+import { requestDataExport } from '../../../lib/emailClient';
 import { SettingNote, SettingRow, SettingsSection, Subheading, Switch } from '../components/controls';
 import type { SectionProps } from './types';
 
@@ -13,6 +14,8 @@ export default function DataSection({ settings, update, profile }: SectionProps)
   const { data } = settings;
   const [clearing, setClearing] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [requestingExport, setRequestingExport] = useState(false);
+  const [exportRequestedId, setExportRequestedId] = useState<string | null>(null);
 
   const setData = (patch: Partial<typeof data>) =>
     update((current) => ({ ...current, data: { ...current.data, ...patch } }));
@@ -44,6 +47,21 @@ export default function DataSection({ settings, update, profile }: SectionProps)
     toast.success('Download started');
   };
 
+  const requestServerExport = async () => {
+    setRequestingExport(true);
+    try {
+      const result = await requestDataExport();
+      if (!result.ok || !result.data?.ok) {
+        toast.error(result.data?.error || 'Could not request the export. Try again.');
+        return;
+      }
+      setExportRequestedId(result.data.requestId || 'pending');
+      toast.success('Export requested. We will email you when it is ready.');
+    } finally {
+      setRequestingExport(false);
+    }
+  };
+
   const clearLocalHistory = async () => {
     setClearing(true);
     try {
@@ -70,12 +88,34 @@ export default function DataSection({ settings, update, profile }: SectionProps)
       >
         <SettingRow
           title="Download your archive"
-          description="A JSON file with your public profile and every settings choice. Large media, messages and purchases require a separate request."
+          description="A JSON file with your public profile and every settings choice. Large media, messages and purchases require a server export."
         >
           <Button variant="ghost" size="sm" leftIcon={<Database size={13} />} onClick={downloadArchive}>
             Download JSON
           </Button>
         </SettingRow>
+
+        <SettingRow
+          title="Request a full server export"
+          description="We compile your profile, content, messages and purchase records and email you when the export is ready."
+        >
+          <Button
+            variant="secondary"
+            size="sm"
+            leftIcon={<Download size={13} />}
+            loading={requestingExport}
+            onClick={requestServerExport}
+            disabled={!!exportRequestedId}
+          >
+            {exportRequestedId ? 'Requested' : 'Request export'}
+          </Button>
+        </SettingRow>
+        {exportRequestedId && (
+          <SettingNote tone="success">
+            Export request <span className="font-mono">{exportRequestedId}</span> received. We will email you when it
+            is ready to download.
+          </SettingNote>
+        )}
 
         <Subheading>History</Subheading>
         <SettingRow
@@ -166,7 +206,7 @@ export default function DataSection({ settings, update, profile }: SectionProps)
       <div className="flex items-start gap-2.5 rounded-card border border-border bg-surface p-4 text-xs leading-relaxed text-muted-foreground">
         <Trash2 size={15} className="mt-0.5 shrink-0 text-faint" />
         <p>
-          To delete your account or request a full server-side export, use the Danger zone below.
+          To delete your account, use the Danger zone below. A full server export can be requested above.
         </p>
       </div>
     </div>

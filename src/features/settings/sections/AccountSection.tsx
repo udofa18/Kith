@@ -10,6 +10,7 @@ import {
   userProviderIds,
 } from '../../../lib/authIdentity';
 import {
+  confirmEmailVerificationCode,
   notifyVerificationChanged,
   refreshEmailVerification,
   resendVerificationEmail,
@@ -51,6 +52,9 @@ export default function AccountSection({ settings, update, profile, updateProfil
   const cooldown = useResendCooldown(user?.uid);
   const [resending, setResending] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [code, setCode] = useState('');
+  const [verifyingCode, setVerifyingCode] = useState(false);
+  const [codeError, setCodeError] = useState<string | null>(null);
   const [addingEmail, setAddingEmail] = useState(false);
   const [emailForm, setEmailForm] = useState({ email: '', password: '' });
   const [emailError, setEmailError] = useState<string | null>(null);
@@ -69,7 +73,20 @@ export default function AccountSection({ settings, update, profile, updateProfil
     setChecking(false);
     if (result.error) return toast.error(result.error);
     if (result.verified) toast.success('Email verified');
-    else toast('Not verified yet. Open the link in your inbox, then check again.');
+    else toast('Not verified yet. Enter the code or open the link in your inbox, then check again.');
+  };
+
+  const verifyCode = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setCodeError(null);
+    if (!/^\d{6}$/.test(code)) return setCodeError('Enter the 6-digit code from your inbox.');
+    setVerifyingCode(true);
+    const result = await confirmEmailVerificationCode(code);
+    setVerifyingCode(false);
+    if (!result.ok) return setCodeError(result.error || 'That code is not correct. Try again.');
+    setCode('');
+    notifyVerificationChanged();
+    toast.success('Email verified');
   };
 
   const addEmail = async (event: React.FormEvent) => {
@@ -152,10 +169,41 @@ export default function AccountSection({ settings, update, profile, updateProfil
         {hasEmail && !isVerified && (
           <div className="border-t border-border py-4">
             <p className="text-sm text-muted-foreground">
-              We sent a verification link to <span className="font-medium text-foreground">{accountEmail}</span>. Open
-              it, then confirm below. Until then you can browse Kith, but posting, commenting, messaging, selling and
+              We sent a 6-digit code and verification link to{' '}
+              <span className="font-medium text-foreground">{accountEmail}</span>. Enter the code below or open the
+              link in your inbox. Until then you can browse Kith, but posting, commenting, messaging, selling and
               payouts need a verified email.
             </p>
+            <form onSubmit={verifyCode} className="mt-4 flex flex-wrap items-end gap-3">
+              <Field label="Verification code">
+                <Input
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  placeholder="123456"
+                  value={code}
+                  onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, 6))}
+                  className="w-36 font-mono tracking-[0.3em]"
+                />
+              </Field>
+              <Button
+                type="submit"
+                size="sm"
+                loading={verifyingCode}
+                disabled={code.length !== 6 || resending || checking}
+                leftIcon={<Check size={14} />}
+              >
+                Verify code
+              </Button>
+            </form>
+            {codeError && (
+              <p
+                role="alert"
+                className="mt-2 rounded-control border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive"
+              >
+                {codeError}
+              </p>
+            )}
             <div className="mt-3 flex flex-wrap gap-2">
               <Button
                 variant="secondary"
@@ -165,7 +213,7 @@ export default function AccountSection({ settings, update, profile, updateProfil
                 disabled={cooldown > 0 || checking}
                 leftIcon={<Send size={13} />}
               >
-                {cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend email'}
+                {cooldown > 0 ? `Resend in ${cooldown}s` : 'Send new code'}
               </Button>
               <Button
                 size="sm"
@@ -197,8 +245,8 @@ export default function AccountSection({ settings, update, profile, updateProfil
           <div className="border-t border-border py-4">
             <p className="text-sm text-muted-foreground">
               {providers.includes('github.com')
-                ? "Your GitHub account didn't share an email with Kith. Add one below and we'll send a verification link."
-                : "This account doesn't have an email address yet. Add one below and we'll send a verification link."}
+                ? "Your GitHub account didn't share an email with Kith. Add one below and we'll send a verification code and link."
+                : "This account doesn't have an email address yet. Add one below and we'll send a verification code and link."}
             </p>
             <form onSubmit={addEmail} className="mt-4 grid gap-4 sm:grid-cols-2">
               <Field label="Email address">
@@ -229,7 +277,7 @@ export default function AccountSection({ settings, update, profile, updateProfil
               )}
               <div className="flex justify-end sm:col-span-2">
                 <Button type="submit" size="sm" loading={addingEmail} leftIcon={<Check size={14} />}>
-                  Add email & send link
+                  Add email & send code
                 </Button>
               </div>
             </form>
@@ -237,9 +285,9 @@ export default function AccountSection({ settings, update, profile, updateProfil
         )}
 
         <SettingNote tone="info">
-          Google and GitHub accounts with an email are verified automatically. Email and password accounts are
-          verified automatically when they sign up or sign in. To use a different address, add another sign-in
-          provider that carries it.
+          Google accounts are verified by Google automatically. Email/password and GitHub accounts confirm a
+          6-digit code or signed link sent to their inbox. To use a different address, add another sign-in provider
+          that carries it.
         </SettingNote>
       </SettingsSection>
 

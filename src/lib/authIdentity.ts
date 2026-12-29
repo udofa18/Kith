@@ -12,8 +12,8 @@ export interface AuthIdentityLike {
   providerData?: ReadonlyArray<{ providerId?: string | null; email?: string | null }>;
 }
 
-/** Sign-in methods whose email is trusted automatically. */
-export const TRUSTED_EMAIL_PROVIDERS = new Set(['google.com', 'github.com', 'password']);
+/** Only Google verifies the address at the provider; every other method completes Kith email verification. */
+export const TRUSTED_EMAIL_PROVIDERS = new Set(['google.com']);
 
 export function userProviderIds(
   user: AuthIdentityLike | null | undefined,
@@ -54,14 +54,13 @@ export function userEmailAddress(
 /**
  * Whether the member's email counts as verified.
  *
- * Google accounts are always trusted, even when a legacy Auth record lost its email. GitHub
- * and email/password accounts count as verified when they carry an email address.
+ * Google accounts are trusted by their provider, even when a legacy Auth record lost its email.
+ * Email/password and GitHub accounts must confirm the Notix code or signed link, which sets
+ * Firebase `emailVerified`.
  */
 export function userEmailIsVerified(user: AuthIdentityLike | null | undefined): boolean {
   if (!user) return false;
   if (user.emailVerified === true) return true;
   const providers = userProviderIds(user);
-  if (providers.includes('google.com')) return true;
-  if (!user.email) return false;
   return providers.some((provider) => TRUSTED_EMAIL_PROVIDERS.has(provider));
 }

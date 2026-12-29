@@ -15,6 +15,14 @@ import { LoadingBot } from '../components/loading/LoadingBot';
 import { makeProductSlug } from '../lib/marketplace';
 import { formatPrice } from '../lib/payments';
 import { recordXpEvent } from '../lib/xp';
+import {
+  notifyEventUpdate,
+  notifyProductBackInStock,
+  notifyProductPriceDrop,
+  sendAccountDeletionCompleted,
+  sendDataExportReady,
+  sendSecurityAlertToUser,
+} from '../lib/emailClient';
 import { 
   ShieldCheck, 
   Users, 
@@ -246,6 +254,7 @@ export default function AdminPage({ user }: { user?: any }) {
         role: 'user', // strip other roles
         bio: '[Banned Profile - Violations of Community Guidelines]' 
       });
+      void sendSecurityAlertToUser(userId, 'account_restricted');
       toast.success('User has been banned.');
       setSelectedUser(null);
     } catch (err) {
@@ -254,24 +263,37 @@ export default function AdminPage({ user }: { user?: any }) {
     }
   };
 
+  const handleReinstateUser = async (userId: string) => {
+    if (!window.confirm('Lift this account restriction and reinstate the user?')) return;
+    try {
+      await updateDoc(doc(db, 'users', userId), { status: 'active' });
+      void sendSecurityAlertToUser(userId, 'account_reinstated');
+      toast.success('User has been reinstated.');
+      setSelectedUser(prev => (prev ? { ...prev, status: 'active' } : null));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${userId}`);
+      toast.error('Failed to reinstate user');
+    }
+  };
+
   // Marketplace Management
   const handleUpdateProduct = async (prodId: string, updates: any) => {
     try {
       if (!supabase) throw new Error('Supabase is not configured');
+      const existing = products.find(p => p.id === prodId);
+      const normalizeStatus = (value: any) =>
+        value === 'active' ? 'published' : value === 'suspended' ? 'paused' : value;
+      const oldStatus = normalizeStatus(existing?.status);
       const patch: Record<string, unknown> = {};
+      let nextPriceCents: number | null = null;
       if ('price' in updates) {
-        const existing = products.find(p => p.id === prodId);
         const currency = existing?.currency === 'USD' ? 'USD' : 'NGN';
-        patch.price_cents = Math.max(0, Math.round(Number(updates.price || 0) * 100));
+        nextPriceCents = Math.max(0, Math.round(Number(updates.price || 0) * 100));
+        patch.price_cents = nextPriceCents;
         patch.currency = currency;
       }
       if ('status' in updates) {
-        patch.status =
-          updates.status === 'active'
-            ? 'published'
-            : updates.status === 'suspended'
-              ? 'paused'
-              : updates.status;
+        patch.status = normalizeStatus(updates.status);
       }
       if ('isFeatured' in updates) {
         // Featuring an asset puts it on the promoted rail for a week.
@@ -281,6 +303,20 @@ export default function AdminPage({ user }: { user?: any }) {
       }
       const { error } = await supabase.from('products').update(patch).eq('id', prodId);
       if (error) throw error;
+      const effectiveStatus = (patch.status as string | undefined) ?? oldStatus;
+      if (existing && effectiveStatus === 'published') {
+        if (oldStatus !== 'published') {
+          notifyProductBackInStock({ productId: prodId, revision: String(Date.now()) });
+        }
+        const oldPriceCents = Number(existing.priceCents) || 0;
+        if (nextPriceCents != null && oldPriceCents > nextPriceCents && nextPriceCents >= 0) {
+          notifyProductPriceDrop({
+            productId: prodId,
+            oldPriceCents,
+            revision: `${oldPriceCents}-${nextPriceCents}-${Date.now()}`,
+          });
+        }
+      }
       toast.success('Product updated successfully');
       setProducts(prev =>
         prev.map(p => (p.id === prodId ? { ...p, ...updates, priceCents: Math.round(Number(('price' in updates ? updates.price : p.price) || 0) * 100) } : p)),
@@ -313,6 +349,9 @@ export default function AdminPage({ user }: { user?: any }) {
   const handleUpdateEventStatus = async (eventId: string, newStatus: string) => {
     try {
       await updateDoc(doc(db, 'events', eventId), { status: newStatus });
+      if (newStatus === 'cancelled' || newStatus === 'canceled') {
+        notifyEventUpdate({ eventId, kind: 'cancelled' }).catch(() => undefined);
+      }
       toast.success(`Event status set to ${newStatus}`);
       if (selectedEvent?.id === eventId) {
         setSelectedEvent(prev => prev ? { ...prev, status: newStatus } : null);
@@ -326,6 +365,7 @@ export default function AdminPage({ user }: { user?: any }) {
   const handleDeleteEvent = async (eventId: string) => {
     if (!window.confirm('Cancel and delete this event?')) return;
     try {
+      await notifyEventUpdate({ eventId, kind: 'cancelled' }).catch(() => undefined);
       await deleteDoc(doc(db, 'events', eventId));
       toast.success('Event cancelled & deleted');
       setSelectedEvent(null);
@@ -1036,6 +1076,45 @@ export default function AdminPage({ user }: { user?: any }) {
                             </button>
                           </div>
 
+                          <div className="space-y-3 pt-4 border-t border-white/5">
+                            <p className="text-[10px] font-black uppercase tracking-widest text-[#666]">Account emails</p>
+                            <button
+                              onClick={async () => {
+                                const downloadUrl = window.prompt('Optional download link for the export (leave blank to send the notice only):', '') || undefined;
+                                const result = await sendDataExportReady({
+                                  uid: selectedUser.id,
+                                  ...(downloadUrl ? { downloadUrl } : {}),
+                                });
+                                if (result.data?.ok) {
+                                  toast.success(result.data.sent ? 'Data export ready email sent.' : 'Export marked ready; email skipped.');
+                                } else {
+                                  toast.error(result.data?.error || 'Could not send the export email.');
+                                }
+                              }}
+                              className="w-full py-2.5 px-4 rounded-xl border bg-white/5 border-white/10 hover:border-white/20 text-xs font-bold text-white/80 transition-all"
+                            >
+                              Send data export ready
+                            </button>
+                            <button
+                              onClick={async () => {
+                                if (!window.confirm('Notify this member that their account deletion is complete?')) return;
+                                const result = await sendAccountDeletionCompleted({
+                                  uid: selectedUser.id,
+                                  email: selectedUser.email,
+                                  name: selectedUser.displayName,
+                                });
+                                if (result.data?.ok) {
+                                  toast.success(result.data.sent ? 'Deletion completed notice sent.' : 'Notice skipped.');
+                                } else {
+                                  toast.error(result.data?.error || 'Could not send the notice.');
+                                }
+                              }}
+                              className="w-full py-2.5 px-4 rounded-xl border bg-white/5 border-white/10 hover:border-white/20 text-xs font-bold text-white/80 transition-all"
+                            >
+                              Send deletion completed notice
+                            </button>
+                          </div>
+
                           <div className="space-y-4 pt-4 border-t border-white/5">
                             <p className="text-[10px] font-black uppercase tracking-widest text-[#666]">Adjust XP Credits</p>
                             <div className="flex gap-2">
@@ -1055,12 +1134,21 @@ export default function AdminPage({ user }: { user?: any }) {
                           </div>
 
                           <div className="pt-4 border-t border-white/5">
-                            <button
-                              onClick={() => handleBanUser(selectedUser.id)}
-                              className="w-full py-3 bg-red-600/10 hover:bg-red-600/20 border border-red-600/30 text-red-500 hover:text-red-400 text-xs font-extrabold rounded-xl transition-all uppercase tracking-widest"
-                            >
-                              Suspend Account
-                            </button>
+                            {selectedUser.status === 'banned' ? (
+                              <button
+                                onClick={() => handleReinstateUser(selectedUser.id)}
+                                className="w-full py-3 bg-emerald-600/10 hover:bg-emerald-600/20 border border-emerald-600/30 text-emerald-400 hover:text-emerald-300 text-xs font-extrabold rounded-xl transition-all uppercase tracking-widest"
+                              >
+                                Reinstate Account
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => handleBanUser(selectedUser.id)}
+                                className="w-full py-3 bg-red-600/10 hover:bg-red-600/20 border border-red-600/30 text-red-500 hover:text-red-400 text-xs font-extrabold rounded-xl transition-all uppercase tracking-widest"
+                              >
+                                Suspend Account
+                              </button>
+                            )}
                           </div>
                         </motion.div>
                       )}

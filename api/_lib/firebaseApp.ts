@@ -49,14 +49,10 @@ export async function callerFromAuthHeader(
   try {
     const decoded = await firebaseApp().auth().verifyIdToken(authorization.slice(7));
     const identities = decoded.firebase?.identities ?? {};
-    // A Google sign-in is verified by Google even when a legacy Auth record lacks an email.
+    // Only Google verifies the address at the provider; other methods must confirm in Kith.
     const trustedProvider =
       Array.isArray(identities['google.com']) ||
-      decoded.firebase?.sign_in_provider === 'google.com' ||
-      (Boolean(decoded.email) && (
-        Array.isArray(identities['github.com']) ||
-        Array.isArray(identities['email'])
-      ));
+      decoded.firebase?.sign_in_provider === 'google.com';
     return { uid: decoded.uid, emailVerified: decoded.email_verified === true || trustedProvider };
   } catch {
     return null;

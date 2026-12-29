@@ -7,6 +7,7 @@ import { Button } from '../../../components/ui/Button';
 import { Field, Input } from '../../../components/ui/Input';
 import { SettingNote, SettingRow, SettingsSection } from '../components/controls';
 import { userEmailAddress, userProviderIds } from '../../../lib/authIdentity';
+import { sendSecurityAlert } from '../../../lib/emailClient';
 import type { SectionProps } from './types';
 
 export default function SecuritySection({ profile }: SectionProps) {
@@ -38,6 +39,7 @@ export default function SecuritySection({ profile }: SectionProps) {
       const credential = EmailAuthProvider.credential(user.email, passwords.current);
       await reauthenticateWithCredential(user, credential);
       await updatePassword(user, passwords.next);
+      void sendSecurityAlert('password_changed');
       setPasswords({ current: '', next: '', confirm: '' });
       toast.success('Password changed');
     } catch (error) {

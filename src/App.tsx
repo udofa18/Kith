@@ -20,6 +20,8 @@ import { canSeeChallenges, isAdminUser } from './lib/features';
 
 // Pages
 import LandingPage from './pages/LandingPage';
+import ResetPasswordPage from './pages/ResetPasswordPage';
+import VerifyEmailPage from './pages/VerifyEmailPage';
 import CommunitiesPage from './pages/CommunitiesPage';
 import CreatorsPage from './pages/CreatorsPage';
 import HelpPage from './pages/HelpPage';
@@ -81,7 +83,7 @@ import LiveSessionWrapper from './LiveSessionWrapper';
 import { usePresence } from './features/messages/usePresence';
 import { useNotificationStream } from './hooks/useNotificationStream';
 import EmailVerificationBanner from './components/EmailVerificationBanner';
-import { autoVerifyAccountEmail, notifyVerificationChanged } from './features/auth/verification';
+import { notifyVerificationChanged } from './features/auth/verification';
 
 function CommunityRedirect() {
   const { communityId } = useParams();
@@ -128,9 +130,12 @@ function useMediaQuery(query: string) {
 function AppRoutes({ user, onboardingRequired }: { user: any, onboardingRequired: boolean }) {
   const location = useLocation();
   const isOnboardingPath = location.pathname === '/onboarding';
+  const isResetPasswordPath = location.pathname === '/reset-password';
+  const isVerifyEmailPath = location.pathname === '/verify-email';
 
   // Signed-in users finish onboarding before anything else, and can't revisit it afterwards.
-  if (user && onboardingRequired && !isOnboardingPath) {
+  // A password-reset or email-verification link still works while signed in.
+  if (user && onboardingRequired && !isOnboardingPath && !isResetPasswordPath && !isVerifyEmailPath) {
     return <Navigate to="/onboarding" replace />;
   }
   if (user && !onboardingRequired && isOnboardingPath) {
@@ -155,6 +160,8 @@ function AppRoutes({ user, onboardingRequired }: { user: any, onboardingRequired
       {/* Public site: always public, for guests and members alike */}
       <Route path="/" element={<LandingPage />} />
       <Route path="/login" element={<AuthPage />} />
+      <Route path="/reset-password" element={<ResetPasswordPage />} />
+      <Route path="/verify-email" element={<VerifyEmailPage />} />
       <Route path="/design-system" element={<DesignSystemPage />} />
       <Route path="/communities" element={<CommunitiesPage />} />
       <Route path="/events" element={<PublicEventsPage />} />
@@ -233,8 +240,9 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
   const isDesktop = useMediaQuery('(min-width: 768px)');
   useNotificationStream(user);
   
-  const isLoginPage = location.pathname === '/login';
+  const isLoginPage = location.pathname === '/login' || location.pathname === '/reset-password';
   const isOnboardingPage = location.pathname === '/onboarding';
+  const isVerifyEmailPage = location.pathname === '/verify-email';
   const isLivePage = location.pathname.includes('/live');
 
   // Marketing and discovery pages get the public header/footer. Detail pages
@@ -268,11 +276,12 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
   const showSidebar =
     (!isPublicSurface || (isCreatorSurface && !!user)) &&
     !isLoginPage &&
+    !isVerifyEmailPage &&
     !isOnboardingPage &&
     !isLivePage;
   // Unverified members see a slim banner across the signed-in app (not on public or onboarding pages).
   const showVerificationBanner =
-    !!user && !isPublicSurface && !isLoginPage && !isOnboardingPage && !isLivePage;
+    !!user && !isPublicSurface && !isLoginPage && !isVerifyEmailPage && !isOnboardingPage && !isLivePage;
 
   const queryParams = new URLSearchParams(location.search);
   // The community view keeps the open channel in the URL (?view=community&id=…&channelId=…).
@@ -356,8 +365,6 @@ export default function App() {
     const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
       notifyVerificationChanged();
       if (user) {
-        // Accounts created before automatic verification existed get verified on their next load.
-        if (!user.emailVerified) void autoVerifyAccountEmail();
         // Start reminders
         reminderService.start();
         prefetchFeedExperienceData(user.uid);

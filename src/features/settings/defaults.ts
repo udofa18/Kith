@@ -97,7 +97,7 @@ export const DEFAULT_SETTINGS: Settings = {
   notifications: {
     matrix: {
       social: channels(true, true, false),
-      messages: channels(true, true, false),
+      messages: channels(true, true, true),
       communities: channels(true, true, false),
       events: channels(true, true, false),
       marketplace: channels(true, true, true),

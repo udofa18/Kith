@@ -4,6 +4,7 @@ import { addDoc, collection, doc, getDoc, serverTimestamp } from 'firebase/fires
 import { Flag, X } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { auth, db } from '../firebase';
+import { sendReportAlert } from '../lib/emailClient';
 
 interface ReportModalProps {
   isOpen: boolean;
@@ -70,7 +71,19 @@ export default function ReportModal({ isOpen, onClose, communityId, channelId, t
         status: 'pending',
         createdAt: serverTimestamp(),
       };
-      await addDoc(communityId ? collection(db, 'communities', communityId, 'reports') : collection(db, 'reports'), data);
+      const reportRef = await addDoc(
+        communityId ? collection(db, 'communities', communityId, 'reports') : collection(db, 'reports'),
+        data,
+      );
+      sendReportAlert({
+        reportId: reportRef.id,
+        targetType,
+        targetId,
+        reason,
+        details: details.trim() || undefined,
+        communityId: communityId || null,
+        channelId: channelId || null,
+      });
       sessionStorage.setItem(reportedKey, '1');
       toast.success(communityId ? 'Thanks. The moderators will take a look.' : 'Thanks. Our team will take a look.');
       onClose();

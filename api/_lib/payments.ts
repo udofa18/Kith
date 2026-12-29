@@ -51,6 +51,17 @@ import {
   toMinorUnits,
 } from './money.js';
 import { addDaysIso, membershipExpiryFields, membershipGraceDays } from './communityBilling.js';
+import {
+  notifyDisputeUpdate,
+  notifyLoveContributionPaid,
+  notifyOrderPaid,
+  notifyPaymentFailed,
+  notifyPayoutUpdate,
+  notifyRefundUpdate,
+  notifySubscriptionUpdate,
+  sendOpsAlert,
+  sendPayoutAccountChangedEmail,
+} from './emails.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KINDS = [
@@ -1468,6 +1479,18 @@ export async function createCheckout(body: any, authorization?: string): Promise
   }
 }
 
+/** Reads a community's display name from Firestore for email copy; falls back safely. */
+async function membershipPlanName(communityId: string): Promise<string> {
+  try {
+    const snap = await firestoreAdmin().doc(`communities/${communityId}`).get();
+    const name = snap?.exists ? snap.data()?.name : null;
+    if (typeof name === 'string' && name.trim()) return name.trim();
+  } catch {
+    /* fall through */
+  }
+  return 'Community';
+}
+
 /**
  * Stops a member's monthly community renewal. Two intents:
  *
@@ -1491,7 +1514,7 @@ export async function cancelCommunityMembership(
     const db = supabaseAdmin();
     const { data: subscription, error } = await db
       .from('community_subscriptions')
-      .select('id, provider_subscription_id, provider_email_token, status, current_period_end')
+      .select('id, provider_subscription_id, provider_email_token, status, current_period_end, currency, amount_cents')
       .eq('community_id', communityId)
       .eq('member_id', uid)
       .maybeSingle();
@@ -1529,6 +1552,23 @@ export async function cancelCommunityMembership(
         })
         .eq('id', subscription.id);
       if (updateError) throw updateError;
+
+      const keepsPeriod = stillPaid && mode === 'period_end';
+      try {
+        const planName = await membershipPlanName(communityId);
+        await notifySubscriptionUpdate({
+          uid,
+          key: `community-cancel:${subscription.id}:${keepsPeriod ? 'period_end' : 'now'}`,
+          planName: `${planName} membership`,
+          status: 'cancelled',
+          periodEnd: keepsPeriod ? periodEnd!.toISOString() : null,
+          amountCents: Number(subscription.amount_cents) || null,
+          currency: subscription.currency || null,
+          linkPath: `/community/${communityId}`,
+        });
+      } catch (emailError) {
+        console.warn('Community cancellation email skipped:', emailError);
+      }
     }
 
     const fs = firestoreAdmin();
@@ -1593,7 +1633,7 @@ export async function cancelPlatformSubscription(
     const db = supabaseAdmin();
     const { data: subscription, error } = await db
       .from('platform_subscriptions')
-      .select('id, provider_subscription_id, provider_email_token, status, current_period_end')
+      .select('id, provider_subscription_id, provider_email_token, status, current_period_end, currency, amount_cents')
       .eq('buyer_id', uid)
       .maybeSingle();
     if (error) throw error;
@@ -1627,6 +1667,22 @@ export async function cancelPlatformSubscription(
         })
         .eq('id', subscription.id);
       if (updateError) throw updateError;
+
+      const keepsPeriod = stillPaid && mode === 'period_end';
+      try {
+        await notifySubscriptionUpdate({
+          uid,
+          key: `premium-cancel:${subscription.id}:${keepsPeriod ? 'period_end' : 'now'}`,
+          planName: 'Kith Premium',
+          status: 'cancelled',
+          periodEnd: keepsPeriod ? periodEnd!.toISOString() : null,
+          amountCents: Number(subscription.amount_cents) || null,
+          currency: subscription.currency || null,
+          linkPath: '/billing',
+        });
+      } catch (emailError) {
+        console.warn('Premium cancellation email skipped:', emailError);
+      }
     }
 
     const now = new Date().toISOString();
@@ -1966,6 +2022,23 @@ export async function reconcilePlatformSubscriptions(): Promise<PaymentResult> {
             premiumUntilMs: endMs,
             premiumStatus: 'attention',
           });
+          try {
+            await notifySubscriptionUpdate({
+              uid: sub.buyer_id,
+              key: `premium-retry:${sub.id}:${periodEnd.slice(0, 10)}`,
+              planName: 'Kith Premium',
+              status: 'payment_failed',
+              periodEnd,
+              accessUntil,
+              amountCents: Number(sub.amount_cents) || null,
+              currency: sub.currency || null,
+              linkPath: '/billing',
+              retryNotice: true,
+              retryStage: 'grace',
+            });
+          } catch (emailError) {
+            console.warn('Premium retry notice skipped:', emailError);
+          }
           result.inGrace += 1;
           continue;
         }
@@ -2165,6 +2238,21 @@ export async function handlePaystackWebhook(
 
     if (event.event === 'charge.success' && orderId) {
       await fulfilPaystackOrder(orderId);
+    } else if (event.event === 'charge.failed' && orderId) {
+      try {
+        await notifyPaymentFailed({
+          orderId,
+          attemptKey: eventKey,
+          reason:
+            typeof data?.gateway_response === 'string'
+              ? data.gateway_response
+              : typeof data?.message === 'string'
+                ? data.message
+                : null,
+        });
+      } catch (emailError) {
+        console.warn('Payment failed email skipped:', emailError);
+      }
     } else if (event.event === 'subscription.create') {
       await handlePaystackSubscriptionCreated(data);
     } else if (event.event === 'invoice.update' || event.event === 'invoice.paid') {
@@ -2175,6 +2263,8 @@ export async function handlePaystackWebhook(
       await setPaystackSubscriptionStatus(data, 'non-renewing');
     } else if (event.event === 'subscription.disable') {
       await handlePaystackSubscriptionDisabled(data);
+    } else if (event.event.includes('dispute')) {
+      await handlePaystackDisputeEvent(event.event, data);
     } else if (event.event === 'refund.processed' || event.event === 'refund.failed') {
       await handlePaystackRefundEvent(event.event, data);
     } else if (event.event === 'transfer.success' || event.event === 'transfer.failed' || event.event === 'transfer.reversed') {
@@ -2186,8 +2276,84 @@ export async function handlePaystackWebhook(
   } catch (e) {
     console.error('Paystack webhook processing failed:', e);
     await markEventError(eventRecordId, e).catch(markError => console.error('Could not flag webhook event:', markError));
+    await sendOpsAlert({
+      key: `ops:payment-webhook:paystack:${eventRecordId}`,
+      kind: 'payment_webhook_failure',
+      title: `Paystack webhook failed: ${event.event}`,
+      detail: e instanceof Error ? e.message : String(e),
+      fields: [
+        { label: 'Event', value: event.event },
+        { label: 'Record', value: eventRecordId },
+        { label: 'Reference', value: reference || 'n/a' },
+        ...(orderId ? [{ label: 'Order', value: orderId }] : []),
+      ],
+      linkPath: '/admin',
+    }).catch(() => undefined);
     return fail(500, 'Could not process event');
   }
+}
+
+/** Maps Paystack dispute webhooks (`charge.dispute.*`) to the shared dispute notifier. */
+async function handlePaystackDisputeEvent(event: string, data: any): Promise<void> {
+  const candidates = [
+    data?.transaction?.reference,
+    data?.reference,
+    data?.transaction?.metadata?.orderId,
+    data?.metadata?.orderId,
+  ];
+  const orderId =
+    candidates.find((value): value is string => typeof value === 'string' && UUID_RE.test(value)) ??
+    null;
+  const disputeId = String(
+    data?.id ?? data?.dispute_id ?? data?.reference ?? data?.transaction?.reference ?? 'dispute',
+  );
+  const status = event.includes('resolve')
+    ? data?.resolution === 'merchant-accepted'
+      ? 'lost'
+      : 'won'
+    : event.includes('remind')
+      ? 'updated'
+      : 'opened';
+  const amount = Number(data?.amount ?? data?.transaction?.amount ?? 0);
+  const currency =
+    typeof data?.currency === 'string'
+      ? data.currency.toUpperCase()
+      : typeof data?.transaction?.currency === 'string'
+        ? data.transaction.currency.toUpperCase()
+        : 'NGN';
+  const reason =
+    typeof data?.reason === 'string'
+      ? data.reason
+      : typeof data?.message === 'string'
+        ? data.message
+        : null;
+  const dueRaw = data?.evidence_due_by ?? data?.due_date ?? data?.deadline;
+  const evidenceDueBy = isoOrNull(dueRaw);
+
+  if (orderId) {
+    await notifyDisputeUpdate({
+      disputeId,
+      orderId,
+      status,
+      amountCents: Number.isFinite(amount) && amount > 0 ? amount : null,
+      currency,
+      reason,
+      evidenceDueBy,
+    });
+    return;
+  }
+  await sendOpsAlert({
+    key: `ops:dispute:${disputeId}:${status}`,
+    kind: 'dispute',
+    title: `Payment dispute ${status} (unmatched order)`,
+    detail: reason,
+    fields: [
+      { label: 'Dispute', value: disputeId },
+      { label: 'Event', value: event },
+      ...(reason ? [{ label: 'Reason', value: reason }] : []),
+    ],
+    linkPath: '/admin',
+  }).catch(() => undefined);
 }
 
 /**
@@ -2213,6 +2379,11 @@ async function handlePaystackRefundEvent(event: string, data: any): Promise<void
       p_reason: reason,
     });
     if (failError) throw failError;
+    try {
+      await notifyRefundUpdate({ refundId: String(refund.id), status: 'failed' });
+    } catch (emailError) {
+      console.warn('Refund failure email skipped:', emailError);
+    }
     return;
   }
 
@@ -2221,6 +2392,11 @@ async function handlePaystackRefundEvent(event: string, data: any): Promise<void
     p_provider_refund_id: providerRefundId,
   });
   if (settleError) throw settleError;
+  try {
+    await notifyRefundUpdate({ refundId: String(refund.id), status: 'completed' });
+  } catch (emailError) {
+    console.warn('Refund completion email skipped:', emailError);
+  }
 }
 
 /** Settles a payout once Paystack reports the transfer result. */
@@ -2235,18 +2411,29 @@ async function handlePaystackTransferEvent(event: string, data: any): Promise<vo
         ? String(data.id)
         : null;
   const failed = event === 'transfer.failed' || event === 'transfer.reversed';
+  const failureReason = failed
+    ? typeof data?.reason === 'string'
+      ? data.reason
+      : 'Paystack could not complete the transfer'
+    : null;
 
   const { error } = await supabaseAdmin().rpc('settle_creator_payout', {
     p_payout_id: reference,
     p_status: failed ? 'failed' : 'paid',
     p_transfer_id: transferCode,
-    p_failure_reason: failed
-      ? typeof data?.reason === 'string'
-        ? data.reason
-        : 'Paystack could not complete the transfer'
-      : null,
+    p_failure_reason: failureReason,
   });
   if (error) throw error;
+
+  try {
+    await notifyPayoutUpdate({
+      payoutId: reference,
+      status: failed ? 'failed' : 'paid',
+      failureReason,
+    });
+  } catch (emailError) {
+    console.warn('Payout update email skipped:', emailError);
+  }
 }
 
 function paystackSubscriptionCode(data: any): string | null {
@@ -2844,6 +3031,14 @@ async function updateCommunitySubscriptionPeriod(
 async function handlePaystackSubscriptionFailed(data: any): Promise<void> {
   const subscriptionCode = paystackSubscriptionCode(data);
   if (!subscriptionCode) return;
+  const invoiceKey =
+    (typeof data?.invoice_code === 'string' && data.invoice_code) ||
+    (typeof data?.invoice?.invoice_code === 'string' && data.invoice.invoice_code) ||
+    (typeof data?.reference === 'string' && data.reference) ||
+    (data?.id != null ? String(data.id) : null) ||
+    subscriptionCode;
+  const failureReason =
+    typeof data?.reason === 'string' && data.reason.trim() ? data.reason.trim() : null;
 
   const platform = await platformSubscriptionByCode(subscriptionCode);
   if (platform) {
@@ -2854,13 +3049,30 @@ async function handlePaystackSubscriptionFailed(data: any): Promise<void> {
     if (error) throw error;
     // Keep access through the paid period and grace; reconcile removes it when grace ends.
     await mergePremiumUser(platform.buyer_id, { premiumStatus: 'attention' });
+    try {
+      const periodEnd = platform.current_period_end ? isoOrNull(platform.current_period_end) : null;
+      await notifySubscriptionUpdate({
+        uid: platform.buyer_id,
+        key: `premium-failed:${platform.id}:${invoiceKey}`,
+        planName: 'Kith Premium',
+        status: 'payment_failed',
+        periodEnd,
+        accessUntil: periodEnd ? addDaysIso(periodEnd, membershipGraceDays()) : null,
+        amountCents: Number(platform.amount_cents) || null,
+        currency: platform.currency || null,
+        reason: failureReason,
+        linkPath: '/billing',
+      });
+    } catch (emailError) {
+      console.warn('Premium payment-failed email skipped:', emailError);
+    }
     return;
   }
 
   const db = supabaseAdmin();
   const { data: subscription, error } = await db
     .from('community_subscriptions')
-    .select('id, community_id, member_id, last_order_id, current_period_end')
+    .select('id, community_id, member_id, last_order_id, current_period_end, currency, amount_cents')
     .eq('provider_subscription_id', subscriptionCode)
     .maybeSingle();
   if (error) throw error;
@@ -2887,6 +3099,27 @@ async function handlePaystackSubscriptionFailed(data: any): Promise<void> {
     await updateCommunityMemberSubscription(subscription.community_id, subscription.member_id, {
       subscriptionStatus: 'attention',
     });
+  }
+
+  try {
+    const planName = await membershipPlanName(String(subscription.community_id));
+    const periodEnd = subscription.current_period_end
+      ? isoOrNull(subscription.current_period_end)
+      : null;
+    await notifySubscriptionUpdate({
+      uid: String(subscription.member_id),
+      key: `community-failed:${subscription.id}:${invoiceKey}`,
+      planName: `${planName} membership`,
+      status: 'payment_failed',
+      periodEnd,
+      accessUntil: periodEnd ? addDaysIso(periodEnd, membershipGraceDays()) : null,
+      amountCents: Number(subscription.amount_cents) || null,
+      currency: subscription.currency || null,
+      reason: failureReason,
+      linkPath: `/community/${subscription.community_id}`,
+    });
+  } catch (emailError) {
+    console.warn('Community payment-failed email skipped:', emailError);
   }
 }
 
@@ -3040,6 +3273,42 @@ export async function handleStripeWebhook(rawBody: Buffer, signature: string | u
 
     if (session) {
       await fulfilStripeSession(session.id);
+    } else if (event.type === 'checkout.session.async_payment_failed') {
+      const failed = event.data.object as any;
+      const orderId = stripeSessionOrderId(failed);
+      if (orderId) {
+        try {
+          await notifyPaymentFailed({
+            orderId,
+            attemptKey:
+              typeof failed?.payment_intent === 'string' ? failed.payment_intent : event.id,
+            reason: failed?.last_payment_error?.message || null,
+          });
+        } catch (emailError) {
+          console.warn('Stripe async payment-failed email skipped:', emailError);
+        }
+      }
+    } else if (event.type === 'payment_intent.payment_failed') {
+      const intent = event.data.object as Stripe.PaymentIntent & {
+        last_payment_error?: { message?: string | null } | null;
+      };
+      const orderId =
+        typeof intent.metadata?.orderId === 'string' && UUID_RE.test(intent.metadata.orderId)
+          ? intent.metadata.orderId
+          : null;
+      if (orderId) {
+        try {
+          await notifyPaymentFailed({
+            orderId,
+            attemptKey: intent.id || event.id,
+            reason: intent.last_payment_error?.message || null,
+          });
+        } catch (emailError) {
+          console.warn('Stripe payment-failed email skipped:', emailError);
+        }
+      }
+    } else if (event.type.startsWith('charge.dispute.')) {
+      await handleStripeDisputeEvent(event);
     } else if (event.type === 'account.updated') {
       const account = event.data.object as Stripe.Account;
       await syncConnectRow(await stripeApi.retrieveAccountState(account.id));
@@ -3052,8 +3321,116 @@ export async function handleStripeWebhook(rawBody: Buffer, signature: string | u
   } catch (e) {
     console.error('Stripe webhook processing failed:', e);
     await markEventError(recordId, e).catch(markError => console.error('Could not flag webhook event:', markError));
+    await sendOpsAlert({
+      key: `ops:payment-webhook:stripe:${recordId}`,
+      kind: 'payment_webhook_failure',
+      title: `Stripe webhook failed: ${event.type}`,
+      detail: e instanceof Error ? e.message : String(e),
+      fields: [
+        { label: 'Event', value: event.type },
+        { label: 'Record', value: recordId },
+      ],
+      linkPath: '/admin',
+    }).catch(() => undefined);
     return fail(500, 'Could not process event');
   }
+}
+
+async function resolveStripeDisputeOrderId(dispute: any): Promise<string | null> {
+  const direct = dispute?.metadata?.orderId;
+  if (typeof direct === 'string' && UUID_RE.test(direct)) return direct;
+  const paymentIntent =
+    typeof dispute?.payment_intent === 'string'
+      ? dispute.payment_intent
+      : typeof dispute?.payment_intent?.id === 'string'
+        ? dispute.payment_intent.id
+        : null;
+  if (paymentIntent) {
+    try {
+      const { data } = await supabaseAdmin()
+        .from('orders')
+        .select('id')
+        .eq('provider_transaction_id', paymentIntent)
+        .maybeSingle();
+      if (data?.id) return String(data.id);
+    } catch {
+      /* fall through */
+    }
+  }
+  const chargeId =
+    typeof dispute?.charge === 'string'
+      ? dispute.charge
+      : typeof dispute?.charge?.id === 'string'
+        ? dispute.charge.id
+        : null;
+  if (chargeId) {
+    try {
+      const { data } = await supabaseAdmin()
+        .from('orders')
+        .select('id')
+        .eq('provider_transaction_id', chargeId)
+        .maybeSingle();
+      if (data?.id) return String(data.id);
+    } catch {
+      /* fall through */
+    }
+  }
+  return null;
+}
+
+/** Notifies buyer/seller/ops for Stripe `charge.dispute.created|updated|closed` events. */
+async function handleStripeDisputeEvent(event: Stripe.Event): Promise<void> {
+  const dispute = event.data.object as any;
+  const disputeId = String(dispute?.id || event.id);
+  const status =
+    event.type === 'charge.dispute.created'
+      ? 'opened'
+      : event.type === 'charge.dispute.closed'
+        ? dispute?.status === 'won'
+          ? 'won'
+          : 'lost'
+        : 'updated';
+  const orderId = await resolveStripeDisputeOrderId(dispute);
+  const amountCents = Number(dispute?.amount) || 0;
+  const currency = typeof dispute?.currency === 'string' ? dispute.currency.toUpperCase() : 'USD';
+  const reason = typeof dispute?.reason === 'string' ? dispute.reason : null;
+  const dueSeconds = Number(dispute?.evidence_details?.due_by);
+  const evidenceDueBy =
+    Number.isFinite(dueSeconds) && dueSeconds > 0
+      ? new Date(dueSeconds * 1000).toISOString()
+      : null;
+
+  if (orderId) {
+    await notifyDisputeUpdate({
+      disputeId,
+      orderId,
+      status,
+      amountCents,
+      currency,
+      reason,
+      evidenceDueBy,
+    });
+    return;
+  }
+  await sendOpsAlert({
+    key: `ops:dispute:${disputeId}:${status}`,
+    kind: 'dispute',
+    title: `Payment dispute ${status} (unmatched order)`,
+    detail: reason,
+    fields: [
+      { label: 'Dispute', value: disputeId },
+      { label: 'Amount', value: `${currency} ${(amountCents / 100).toFixed(2)}` },
+      ...(reason ? [{ label: 'Reason', value: reason }] : []),
+    ],
+    linkPath: '/admin',
+  }).catch(() => undefined);
+}
+
+function stripeSessionOrderId(session: any): string | null {
+  const direct = session?.client_reference_id;
+  if (typeof direct === 'string' && UUID_RE.test(direct)) return direct;
+  const fromMetadata = session?.metadata?.orderId;
+  return typeof fromMetadata === 'string' && UUID_RE.test(fromMetadata) ? fromMetadata : null;
 }
 
 /** Settles a withdrawal when Stripe reports the transfer outcome. Safe to call more than once. */
@@ -3068,6 +3445,15 @@ async function handleTransferEvent(event: Stripe.Event): Promise<void> {
       p_status: 'failed',
       p_failure_reason: 'Stripe could not complete the transfer',
     });
+    try {
+      await notifyPayoutUpdate({
+        payoutId,
+        status: 'failed',
+        failureReason: 'Stripe could not complete the transfer',
+      });
+    } catch (emailError) {
+      console.warn('Payout reversal email skipped:', emailError);
+    }
     return;
   }
   if (event.type === 'transfer.created' || event.type === 'transfer.updated') {
@@ -3257,6 +3643,13 @@ async function grantOrder(orderId: string): Promise<void> {
   } else if (order.kind === 'love_contribution') {
     await grantLoveContribution(order);
   }
+
+  // Receipts and sale alerts are idempotent per order and never fail fulfilment.
+  try {
+    await notifyOrderPaid(orderId);
+  } catch (emailError) {
+    console.warn('Order email notification skipped:', emailError);
+  }
 }
 
 /**
@@ -3290,6 +3683,13 @@ async function grantLoveContribution(order: OrderRow): Promise<void> {
     anonymous: metadata.anonymous === true,
   });
   if (error && error.code !== '23505') throw error; // 23505 = already recorded
+
+  // Contributor receipt + host alert, deduped per order.
+  try {
+    await notifyLoveContributionPaid(order);
+  } catch (emailError) {
+    console.warn('Send Love email notification skipped:', emailError);
+  }
 }
 
 /** Credits the seller's platform balance for a paid, platform-held order. */
@@ -3564,11 +3964,22 @@ async function grantBoost(order: OrderRow): Promise<void> {
       status: 'active',
       placement: tier.placement,
       tier: order.metadata?.tierId,
+      orderId: order.id,
+      uid: order.buyer_id,
       startsAt: new Date().toISOString(),
       endsAt: new Date(stackFrom + tier.days * DAY).toISOString(),
     };
     tx.update(eventRef, { promotion: next });
-    tx.set(boostRef, { eventId: order.target_id, uid: order.buyer_id, tierId: order.metadata?.tierId, amount: order.total_cents, createdAt: new Date().toISOString() });
+    tx.set(boostRef, {
+      eventId: order.target_id,
+      uid: order.buyer_id,
+      tierId: order.metadata?.tierId,
+      amount: order.total_cents,
+      orderId: order.id,
+      startsAt: next.startsAt,
+      expiresAt: next.endsAt,
+      createdAt: new Date().toISOString(),
+    });
   });
 }
 
@@ -3839,17 +4250,42 @@ export async function requestWithdrawal(body: any, authorization?: string): Prom
         p_failure_reason: reason,
       });
       if (settleError) console.error('Could not release failed payout', payoutId, settleError);
+      try {
+        await notifyPayoutUpdate({
+          payoutId: String(payoutId),
+          status: 'failed',
+          creatorId: uid,
+          amountCents,
+          currency,
+          failureReason: reason,
+        });
+      } catch (emailError) {
+        console.warn('Payout failure email skipped:', emailError);
+      }
       throw e;
     }
 
     const providerStatus = String(transfer.status ?? '').toLowerCase();
     if (providerStatus === 'failed' || providerStatus === 'reversed') {
+      const reason = 'Paystack could not complete the transfer';
       const { error: settleError } = await db.rpc('settle_creator_payout', {
         p_payout_id: payoutId,
         p_status: 'failed',
-        p_failure_reason: 'Paystack could not complete the transfer',
+        p_failure_reason: reason,
       });
       if (settleError) console.error('Could not release failed payout', payoutId, settleError);
+      try {
+        await notifyPayoutUpdate({
+          payoutId: String(payoutId),
+          status: 'failed',
+          creatorId: uid,
+          amountCents,
+          currency,
+          failureReason: reason,
+        });
+      } catch (emailError) {
+        console.warn('Payout failure email skipped:', emailError);
+      }
       throw new CheckoutError(502, 'Paystack could not complete the transfer. Try again in a moment.');
     }
 
@@ -3862,6 +4298,17 @@ export async function requestWithdrawal(body: any, authorization?: string): Prom
         p_transfer_id: transfer.transfer_code,
       });
       if (settleError) console.error('Could not settle payout', payoutId, settleError);
+      try {
+        await notifyPayoutUpdate({
+          payoutId: String(payoutId),
+          status: 'paid',
+          creatorId: uid,
+          amountCents,
+          currency,
+        });
+      } catch (emailError) {
+        console.warn('Payout paid email skipped:', emailError);
+      }
       return {
         status: 200,
         body: { payoutId, status: 'paid', amountCents, currency },
@@ -3874,6 +4321,18 @@ export async function requestWithdrawal(body: any, authorization?: string): Prom
       .update({ provider_transfer_id: transfer.transfer_code })
       .eq('id', payoutId);
     if (referenceError) console.error('Could not store transfer reference', payoutId, referenceError);
+
+    try {
+      await notifyPayoutUpdate({
+        payoutId: String(payoutId),
+        status: 'pending',
+        creatorId: uid,
+        amountCents,
+        currency,
+      });
+    } catch (emailError) {
+      console.warn('Payout pending email skipped:', emailError);
+    }
 
     return {
       status: 202,
@@ -3969,6 +4428,14 @@ export async function createPayoutAccount(body: any, authorization?: string): Pr
       .select('bank_code, account_name, account_last4, provider, payouts_enabled, transfer_recipient_code')
       .single();
     if (error) throw error;
+    try {
+      await sendPayoutAccountChangedEmail(uid, {
+        accountName: resolved.account_name,
+        accountLast4: accountNumber.slice(-4),
+      });
+    } catch (emailError) {
+      console.warn('Payout account security email skipped:', emailError);
+    }
     return { status: 200, body: { payoutAccount: toPayoutSummary(data) } };
   } catch (e) {
     if (isMissingColumn(e)) return fail(503, 'Payout setup is not ready yet. Apply the latest database migration.');
@@ -4168,6 +4635,11 @@ export async function createRefund(body: any, authorization?: string): Promise<P
       } catch (e) {
         const message = e instanceof Error ? e.message : 'Paystack could not process the refund';
         await db.rpc('fail_creator_refund', { p_refund_id: refundId, p_reason: message });
+        try {
+          await notifyRefundUpdate({ refundId: String(refundId), status: 'failed' });
+        } catch (emailError) {
+          console.warn('Refund failure email skipped:', emailError);
+        }
         throw e;
       }
 
@@ -4182,6 +4654,11 @@ export async function createRefund(body: any, authorization?: string): Promise<P
           p_refund_id: refundId,
           p_reason: 'Paystack rejected the refund',
         });
+        try {
+          await notifyRefundUpdate({ refundId: String(refundId), status: 'failed' });
+        } catch (emailError) {
+          console.warn('Refund failure email skipped:', emailError);
+        }
         throw new CheckoutError(502, 'Paystack could not process the refund. Try again in a moment.');
       }
 
@@ -4192,6 +4669,12 @@ export async function createRefund(body: any, authorization?: string): Promise<P
         p_provider_refund_id: providerRefundId,
       });
       if (settleError) throw settleError;
+
+      try {
+        await notifyRefundUpdate({ refundId: String(refundId), status: 'completed' });
+      } catch (emailError) {
+        console.warn('Refund completion email skipped:', emailError);
+      }
 
       refunds.push({
         id: String(refundId),

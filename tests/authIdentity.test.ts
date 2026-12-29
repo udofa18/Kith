@@ -36,12 +36,15 @@ describe('authIdentity', () => {
     ).toBe(true);
   });
 
-  it('trusts GitHub and email/password accounts with an email', () => {
+  it('requires GitHub and email/password accounts to verify', () => {
     expect(
       userEmailIsVerified({ email: 'u@example.com', emailVerified: false, providerData: [{ providerId: 'github.com' }] }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       userEmailIsVerified({ email: 'u@example.com', emailVerified: false, providerData: [{ providerId: 'password' }] }),
+    ).toBe(false);
+    expect(
+      userEmailIsVerified({ email: 'u@example.com', emailVerified: true, providerData: [{ providerId: 'password' }] }),
     ).toBe(true);
   });
 

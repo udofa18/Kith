@@ -1,7 +1,11 @@
+import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, BookOpen, LifeBuoy, MessageCircle, ShieldCheck } from 'lucide-react';
+import { ArrowRight, BookOpen, CheckCircle2, LifeBuoy, Loader2, MessageCircle, ShieldCheck } from 'lucide-react';
+import { toast } from 'react-hot-toast';
 import PageHero from '../components/ui/PageHero';
 import { Badge } from '../components/ui/Badge';
+import { auth } from '../firebase';
+import { notifySupportRequest } from '../lib/emailClient';
 
 const TOPICS = [
   {
@@ -28,6 +32,31 @@ const TOPICS = [
 ];
 
 export default function HelpPage() {
+  const user = auth.currentUser;
+  const [subject, setSubject] = useState('');
+  const [message, setMessage] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [referenceId, setReferenceId] = useState<string | null>(null);
+
+  const submitSupport = async (event: FormEvent) => {
+    event.preventDefault();
+    setError(null);
+    if (subject.trim().length < 3) return setError('Add a short subject.');
+    if (message.trim().length < 10) return setError('Tell us a little more about what happened.');
+    setSending(true);
+    const result = await notifySupportRequest({ subject: subject.trim(), message: message.trim() });
+    setSending(false);
+    if (!result.ok || !result.data?.ok) {
+      setError(result.data?.error || 'Could not send your message. Try again or email hello@kith.community.');
+      return;
+    }
+    setReferenceId(result.data.referenceId || 'sent');
+    setSubject('');
+    setMessage('');
+    toast.success('Message sent. Check your inbox for a confirmation.');
+  };
+
   return (
     <div className="bg-[#0e0b13] text-[#f7f2e8]">
       <PageHero
@@ -80,6 +109,96 @@ export default function HelpPage() {
               </Link>
             </article>
           ))}
+        </div>
+
+        <div className="mt-4 rounded-[26px] border border-[#ffffff0f] bg-[#141019] p-6 md:p-8">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-semibold tracking-[-0.03em]">Contact support</h2>
+              <p className="mt-1.5 text-sm leading-relaxed text-[#f7f2e8]/50">
+                Signed-in members can message the team here. We email you a receipt and reply to your account address.
+              </p>
+            </div>
+            <a
+              href="mailto:hello@kith.community"
+              className="text-xs font-semibold text-[#ffb65c] hover:text-[#ff6b4a]"
+            >
+              hello@kith.community
+            </a>
+          </div>
+
+          {referenceId ? (
+            <div className="mt-5 flex items-start gap-2.5 rounded-2xl border border-emerald-500/25 bg-emerald-500/10 p-4 text-sm text-emerald-200">
+              <CheckCircle2 size={17} className="mt-0.5 shrink-0" />
+              <div>
+                <p className="font-semibold">Your message is with the team.</p>
+                <p className="mt-1 text-xs text-emerald-200/70">
+                  Reference <span className="font-mono">{referenceId}</span>. We sent a confirmation to your inbox.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setReferenceId(null)}
+                  className="mt-2 text-xs font-semibold text-emerald-200 underline underline-offset-2"
+                >
+                  Send another message
+                </button>
+              </div>
+            </div>
+          ) : user ? (
+            <form onSubmit={submitSupport} className="mt-5 space-y-4">
+              <div>
+                <label htmlFor="support-subject" className="block text-[10px] font-bold uppercase tracking-[0.18em] text-[#f7f2e8]/45">
+                  Subject
+                </label>
+                <input
+                  id="support-subject"
+                  value={subject}
+                  onChange={(event) => setSubject(event.target.value)}
+                  maxLength={160}
+                  placeholder="What do you need help with?"
+                  className="mt-1.5 h-11 w-full rounded-xl border border-[#ffffff14] bg-[#0e0b13] px-3.5 text-sm text-[#f7f2e8] outline-none placeholder:text-[#f7f2e8]/25 focus:border-[#ff6b4a]/70"
+                />
+              </div>
+              <div>
+                <label htmlFor="support-message" className="block text-[10px] font-bold uppercase tracking-[0.18em] text-[#f7f2e8]/45">
+                  Message
+                </label>
+                <textarea
+                  id="support-message"
+                  value={message}
+                  onChange={(event) => setMessage(event.target.value)}
+                  maxLength={4000}
+                  rows={4}
+                  placeholder="Tell us what happened, with any links or order details."
+                  className="mt-1.5 w-full resize-y rounded-xl border border-[#ffffff14] bg-[#0e0b13] px-3.5 py-3 text-sm text-[#f7f2e8] outline-none placeholder:text-[#f7f2e8]/25 focus:border-[#ff6b4a]/70"
+                />
+              </div>
+              {error && (
+                <p role="alert" className="rounded-xl border border-red-500/25 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+                  {error}
+                </p>
+              )}
+              <button
+                type="submit"
+                disabled={sending}
+                className="inline-flex items-center gap-2 rounded-full bg-[#f7f2e8] px-5 py-2.5 text-[13px] font-bold text-[#171120] transition-transform hover:-translate-y-0.5 disabled:opacity-60"
+              >
+                {sending ? <Loader2 size={15} className="animate-spin" /> : <LifeBuoy size={15} />}
+                {sending ? 'Sending…' : 'Send message'}
+              </button>
+            </form>
+          ) : (
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#ffffff0f] bg-[#0e0b13] p-4">
+              <p className="text-sm text-[#f7f2e8]/55">Sign in to message support from your account.</p>
+              <Link
+                to="/login"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#f7f2e8] px-4 py-2 text-xs font-bold text-[#171120]"
+              >
+                Sign in
+                <ArrowRight size={13} />
+              </Link>
+            </div>
+          )}
         </div>
 
         <div className="mt-4 rounded-[26px] border border-[#ffffff0f] bg-[#141019] p-6 md:p-8">

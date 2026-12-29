@@ -42,6 +42,7 @@ import { deleteStudioProduct } from '../lib/studio';
 import { requireVerifiedEmail } from '../features/auth/verification';
 import PublishChecklist, { type PublishCheckItem } from '../features/studio/PublishChecklist';
 import { cn } from '../lib/cn';
+import { notifyProductBackInStock, notifyProductPriceDrop } from '../lib/emailClient';
 
 const STEPS = ['Details', 'Delivery', 'Curriculum', 'Price & publish'] as const;
 const TYPES = PRODUCT_TYPES.filter(t => t.id !== 'all');
@@ -261,6 +262,8 @@ export default function ProductEditor() {
   const skipReload = useRef<string | null>(null);
   const restored = useRef(false);
   const lastSaved = useRef<string>('');
+  const originalStatus = useRef<EditorStatus | null>(null);
+  const originalPriceCents = useRef<number | null>(null);
   const isEdit = !!routeId;
   const isPublished = status === 'published';
   const isService = form.productType === 'service';
@@ -332,11 +335,13 @@ export default function ProductEditor() {
           return;
         }
         setProductId(data.id);
-        setStatus(
+        const loadedStatus: EditorStatus =
           data.status === 'published' || data.status === 'paused' || data.status === 'archived'
             ? data.status
-            : 'draft',
-        );
+            : 'draft';
+        setStatus(loadedStatus);
+        originalStatus.current = loadedStatus;
+        originalPriceCents.current = Number.isFinite(Number(data.price_cents)) ? Number(data.price_cents) : 0;
 
         const rows = await loadLessons(data.id);
         const file = await loadProductFile(data.id);
@@ -796,6 +801,31 @@ export default function ProductEditor() {
 
       setProductId(id);
       setStatus(nextStatus);
+      if (!options.silent && routeId && originalStatus.current) {
+        const oldStatus = originalStatus.current;
+        const oldPriceCents = originalPriceCents.current ?? 0;
+        const newPriceCents = isFree
+          ? 0
+          : Math.round(Number(form.price || 0) * 100);
+        if (oldStatus !== 'published' && (oldStatus === 'paused' || oldStatus === 'archived') && nextStatus === 'published') {
+          notifyProductBackInStock({ productId: id, revision: String(Date.now()) });
+        }
+        if (
+          nextStatus === 'published' &&
+          oldStatus === 'published' &&
+          oldPriceCents > 0 &&
+          newPriceCents >= 0 &&
+          newPriceCents < oldPriceCents
+        ) {
+          notifyProductPriceDrop({
+            productId: id,
+            oldPriceCents,
+            revision: `${oldPriceCents}-${newPriceCents}-${Date.now()}`,
+          });
+        }
+      }
+      originalStatus.current = nextStatus as EditorStatus;
+      originalPriceCents.current = isFree ? 0 : Math.round(Number(form.price || 0) * 100);
       // The Studio list is cached for a few minutes. Without this, a freshly published listing
       // can still show its old draft card until a reload.
       void queryClient.invalidateQueries({ queryKey: ['studio-products'] });
