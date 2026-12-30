@@ -5,10 +5,17 @@
 All API routes are defined in one Express app, but Vercel needs one function file per directory
 depth (its `[...route]` syntax matches a single segment, not a catch-all):
 
-- `api/[...route].ts` — single-segment paths such as `/api/health`.
+- `api/[...route].ts` — single-segment paths such as `/api/health` and `/api/reader`.
 - `api/<dir>/[action].ts` — nested paths such as `/api/media/feed/process`,
-  `/api/payments/community/reconcile` and `/api/email/welcome` (handled by `api/email/[action].ts`).
+  `/api/payments/community/reconcile`, `/api/email/welcome` (handled by `api/email/[action].ts`)
+  and `/api/reader/info` (handled by `api/reader/[action].ts`).
 - `api/_lib/apiApp.ts` — the Express app with every route. These files only export it.
+
+The deployment is at the 12-function Hobby limit. `/api/components/:slug` (used by the component
+CLI) is therefore served by `api/[...route].ts` through a `vercel.json` rewrite to
+`/api/components?slug=:slug`; local development reaches `app.get('/api/components/:slug')`
+directly. The component handler accepts either `req.query.slug` or `req.params.slug`. When adding
+another function, fold an existing same-depth route the same way rather than adding a 13th file.
 
 Vercel's Hobby plan allows at most **12 Serverless Functions per deployment**. A file per endpoint
 (32 at the time of the limit being hit) failed with:
@@ -118,3 +125,59 @@ media routes:
 Images are stored in the existing public `posts` bucket under `<uid>/feed-media/<mediaId>/`;
 no bucket or CORS change is needed. See `docs/MEDIA_PIPELINE.md` for the full pipeline,
 limits, retry and cleanup behaviour.
+
+## Read-only PDF reader
+
+PDF listings default to **Read only in Kith**: buyers read server-rendered page images in the
+reader, and the original PDF never leaves the server. Sellers can still choose **Allow download**
+for a PDF, and non-PDF files always download. Buyers who purchased before a listing switched to
+read-only keep their download access (`read_only_since` is the cutoff).
+
+1. Apply both reader migrations in order (`supabase db push`):
+   - `supabase/migrations/20261229000000_reader_mode.sql` (Phase 1) adds
+     `products.delivery_mode` / `read_only_since`, the `product_reader_docs` and
+     `product_reading_progress` tables, and the private `reader_assets` bucket.
+   - `supabase/migrations/20261230000000_reader_phase2.sql` (Phase 2) adds
+     `product_reader_docs.outline` / `search_indexed`, the `product_reader_pages` text index and
+     `product_reader_annotations` (bookmarks, highlights and notes). Both new tables have RLS
+     enabled, are revoked from `PUBLIC`/`anon`/`authenticated`, and are granted only to
+     `service_role`, so all access goes through the authenticated `/api/reader/*` routes.
+
+   Without the migrations, the reader routes fail and product saves that include delivery mode
+   error.
+2. The deployment must use **Node 22** (declared in `package.json` `engines`): `@hyzyla/pdfium`
+   requires Node >= 22. The WASM binary is embedded via `@hyzyla/pdfium/inline`, so the serverless
+   bundler does not need to copy a `.wasm` asset. `sharp` renders the RGBA pages to WebP.
+3. Entry point: `api/reader/[action].ts` (the 12th function) serves `/api/reader/validate`,
+   `/api/reader/prepare`, `/api/reader/info`, `/api/reader/book`, `/api/reader/page`,
+   `/api/reader/progress`, `GET /api/reader/search` (`productId`, `q`, `limit`) and
+   `GET`/`POST`/`PATCH`/`DELETE /api/reader/annotations`. `vercel.json` gives it
+   `maxDuration: 60` for cold-start rendering.
+4. Originals stay untouched in `private_products` (with the legacy Firebase Storage fallback for
+   old uploads). Rendered page/thumbnail images are cached best-effort in the private
+   `reader_assets` bucket under `<productId>/<version>/<page|thumb>-<page>.webp`; a cache write
+   failure never blocks a reader request.
+5. The page route returns raw WebP bytes with `Cache-Control: private, no-store`. The browser
+   fetches them with its Firebase bearer token as blobs and uses object URLs; it never receives a
+   storage URL or the original PDF. Do not add a public bucket policy or signed URL for
+   `reader_assets` or `private_products`.
+6. During preparation PDFium also extracts the bookmark tree (`outline`) and per-page text into
+   `product_reader_pages` (pages with non-empty text only; capped at 100k chars/page). Bookmark
+   extraction is best-effort: a missing/broken outline never blocks reading. The reader's
+   **Contents** and **Search** tabs read this index server-side; search is a case-insensitive AND
+   across whitespace-separated terms, returns up to `limit` pages (default 40, max 100) plus
+   `totalPages`/`truncated`, and never sends raw page text beyond the matching snippet.
+   `search_indexed` is flipped last: if indexing fails the failed row keeps `search_indexed=false`
+   and is retried on the next open. Phase 1 documents are re-indexed lazily on first open with
+   the same asset `version`, so cached page images remain valid.
+7. Annotations are per user (`product_reader_annotations`): bookmarks are unique per
+   `(user, product, page)` and creating one twice is idempotent; highlights store normalized
+   `0..1` rectangles relative to the page image; notes are required to be non-empty. Every
+   list/create/update/delete is scoped to the caller's Firebase uid and checks reader
+   entitlement; foreign or missing annotation ids return `404 ANNOTATION_NOT_FOUND`. Colors are
+   limited to `yellow`, `green`, `blue`, `pink`, `purple`.
+
+Access rules: the product owner and completed purchasers can open the reader and use search and
+annotations; downloads from `/api/payments/download` are refused with `403 { code: 'READER_ONLY' }`
+for non-owners who bought after the read-only cutoff (owners and grandfathered buyers can still
+download). Progress is saved per user and clamped to `[1, pageCount]`.

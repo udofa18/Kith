@@ -83,6 +83,19 @@ import {
   handleProcessFeedMedia,
   handleRetryFeedMedia,
 } from './media/handlers.js';
+import {
+  handleReaderAnnotationCreate,
+  handleReaderAnnotationDelete,
+  handleReaderAnnotations,
+  handleReaderAnnotationUpdate,
+  handleReaderBook,
+  handleReaderInfo,
+  handleReaderPage,
+  handleReaderPrepare,
+  handleReaderProgress,
+  handleReaderSearch,
+  handleReaderValidate,
+} from './reader/handlers.js';
 import sitemapHandler from './handlers/sitemap.js';
 import rssHandler from './handlers/rss.js';
 import componentHandler from './handlers/component.js';
@@ -517,6 +530,80 @@ export function createApiApp() {
     res.status(status).json(body);
   });
 
+  // Read-only PDF reader. Page images are fetched as blobs and never linked from storage.
+  app.post('/api/reader/validate', async (req, res) => {
+    const { status, body } = await handleReaderValidate(req.body, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/reader/prepare', async (req, res) => {
+    const { status, body } = await handleReaderPrepare(req.body, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.get('/api/reader/info', async (req, res) => {
+    const productId = typeof req.query.productId === 'string' ? req.query.productId : undefined;
+    const { status, body } = await handleReaderInfo(productId, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.get('/api/reader/book', async (req, res) => {
+    const productId = typeof req.query.productId === 'string' ? req.query.productId : undefined;
+    const { status, body } = await handleReaderBook(productId, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.get('/api/reader/page', async (req, res) => {
+    const result = await handleReaderPage(
+      {
+        productId: typeof req.query.productId === 'string' ? req.query.productId : undefined,
+        page: typeof req.query.page === 'string' ? req.query.page : undefined,
+        variant: typeof req.query.variant === 'string' ? req.query.variant : undefined,
+      },
+      req.headers.authorization,
+    );
+    if ('image' in result) {
+      res.status(200);
+      res.setHeader('Content-Type', result.contentType);
+      res.setHeader('Content-Length', String(result.image.length));
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Disposition', 'inline');
+      res.end(result.image);
+      return;
+    }
+    res.status(result.status).json(result.body);
+  });
+  app.post('/api/reader/progress', async (req, res) => {
+    const { status, body } = await handleReaderProgress(req.body, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.get('/api/reader/search', async (req, res) => {
+    const { status, body } = await handleReaderSearch(
+      {
+        productId: typeof req.query.productId === 'string' ? req.query.productId : undefined,
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        limit: typeof req.query.limit === 'string' ? req.query.limit : undefined,
+      },
+      req.headers.authorization,
+    );
+    res.status(status).json(body);
+  });
+  app.get('/api/reader/annotations', async (req, res) => {
+    const productId = typeof req.query.productId === 'string' ? req.query.productId : undefined;
+    const { status, body } = await handleReaderAnnotations(productId, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.post('/api/reader/annotations', async (req, res) => {
+    const { status, body } = await handleReaderAnnotationCreate(req.body, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.patch('/api/reader/annotations', async (req, res) => {
+    const { status, body } = await handleReaderAnnotationUpdate(req.body, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.delete('/api/reader/annotations', async (req, res) => {
+    const id = typeof req.query.id === 'string' ? req.query.id : undefined;
+    const { status, body } = await handleReaderAnnotationDelete(id, req.headers.authorization);
+    res.status(status).json(body);
+  });
+
   // Simple in-memory cache for unfurl results (per function instance).
   const unfurlCache = new Map<string, { data: any; timestamp: number }>();
   const pendingUnfurls = new Map<string, Promise<any>>();
@@ -560,6 +647,12 @@ export function createApiApp() {
     await handler(req as any, res as any);
   });
 
+  // `/api/components/:slug` is served by `api/[...route].ts`: Vercel rewrites it to
+  // `/api/components?slug=:slug` so the deployment stays within the 12-function Hobby limit.
+  // Local dev hits the param route directly; the handler accepts either.
+  app.get('/api/components', async (req, res) => {
+    await componentHandler(req as any, res as any);
+  });
   app.get('/api/components/:slug', async (req, res) => {
     await componentHandler(req as any, res as any);
   });

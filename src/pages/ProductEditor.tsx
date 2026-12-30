@@ -9,8 +9,10 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BookOpen,
   Check,
   CheckCircle2,
+  Download,
   Eye,
   FileText,
   Image as ImageIcon,
@@ -43,6 +45,13 @@ import { requireVerifiedEmail } from '../features/auth/verification';
 import PublishChecklist, { type PublishCheckItem } from '../features/studio/PublishChecklist';
 import { cn } from '../lib/cn';
 import { notifyProductBackInStock, notifyProductPriceDrop } from '../lib/emailClient';
+import {
+  defaultDeliveryModeForUpload,
+  deliveryModeOf,
+  isPdfFile,
+  type DeliveryMode,
+} from '../lib/readerPolicy';
+import { prepareReaderPdf, validateReaderPdf } from '../lib/reader';
 
 const STEPS = ['Details', 'Delivery', 'Curriculum', 'Price & publish'] as const;
 const TYPES = PRODUCT_TYPES.filter(t => t.id !== 'all');
@@ -63,6 +72,8 @@ interface FormState {
   fileName: string;
   fileSize: number;
   fileType: string;
+  /** PDFs default to reading in Kith; non-PDF files always download. */
+  deliveryMode: DeliveryMode;
   previewImage: string;
   price: string;
   currency: CheckoutCurrency;
@@ -100,6 +111,7 @@ const emptyForm: FormState = {
   fileName: '',
   fileSize: 0,
   fileType: '',
+  deliveryMode: 'download',
   previewImage: '',
   price: '',
   currency: PAYMENT_CURRENCY,
@@ -261,6 +273,8 @@ export default function ProductEditor() {
   const coverInput = useRef<HTMLInputElement>(null);
   const skipReload = useRef<string | null>(null);
   const restored = useRef(false);
+  /** File URL whose PDF has already been inspected; cleared whenever the file is replaced. */
+  const validatedReaderRef = useRef<string | null>(null);
   const lastSaved = useRef<string>('');
   const originalStatus = useRef<EditorStatus | null>(null);
   const originalPriceCents = useRef<number | null>(null);
@@ -347,6 +361,10 @@ export default function ProductEditor() {
         const file = await loadProductFile(data.id);
         if (cancelled) return;
 
+        const loadedIsPdf = isPdfFile(file?.file_name, file?.mime_type);
+        const loadedDeliveryMode: DeliveryMode = loadedIsPdf
+          ? deliveryModeOf(data)
+          : 'download';
         const serverForm: FormState = {
           title: data.title ?? '',
           tagline: data.tagline ?? '',
@@ -361,6 +379,7 @@ export default function ProductEditor() {
           fileName: file?.file_name ?? '',
           fileSize: file?.size_bytes ?? 0,
           fileType: file?.mime_type ?? '',
+          deliveryMode: loadedDeliveryMode,
           previewImage: data.cover_url ?? '',
           price: data.price_cents > 0 ? String(data.price_cents / 100) : '',
           currency: data.currency === 'USD' ? 'USD' : 'NGN',
@@ -379,6 +398,11 @@ export default function ProductEditor() {
           visibility: data.visibility === 'unlisted' ? 'unlisted' : 'public',
           slug: data.slug ?? '',
         };
+        // A listing already saved as read-only has a readable PDF; no need to re-validate it.
+        validatedReaderRef.current =
+          loadedIsPdf && loadedDeliveryMode === 'read_only' && serverForm.fileUrl
+            ? serverForm.fileUrl
+            : null;
         const serverLessons: LessonDraft[] = rows.map(r => ({
           key: r.id,
           id: r.id,
@@ -598,6 +622,7 @@ export default function ProductEditor() {
     setStep(0);
     setStepError(null);
     setAutosaved(false);
+    validatedReaderRef.current = null;
     lastSaved.current = '';
     if (searchParams.has('draft')) {
       const next = new URLSearchParams(searchParams);
@@ -636,11 +661,22 @@ export default function ProductEditor() {
     try {
       const url = await uploadToStorage(file, kind === 'file' ? 'private_products' : 'previews', uid, setUploadPct);
       if (kind === 'file') {
+        const nextIsPdf = isPdfFile(file.name, file.type);
+        const previousWasPdf = isPdfFile(form.fileName, form.fileType);
+        // New PDFs default to reading in Kith; replacing a PDF with another PDF keeps the
+        // seller's choice. Non-PDF files always download.
+        const nextDeliveryMode: DeliveryMode = nextIsPdf
+          ? previousWasPdf
+            ? form.deliveryMode
+            : defaultDeliveryModeForUpload(file.name, file.type)
+          : 'download';
+        validatedReaderRef.current = null;
         set({
           fileUrl: url,
           fileName: file.name,
           fileSize: file.size,
           fileType: file.type || 'application/octet-stream',
+          deliveryMode: nextDeliveryMode,
         });
       } else {
         set({ previewImage: url });
@@ -725,6 +761,39 @@ export default function ProductEditor() {
       }
     }
 
+    const isPdfListing = isPdfFile(form.fileName, form.fileType);
+    const deliveryMode: DeliveryMode = isPdfListing ? form.deliveryMode : 'download';
+
+    // A read-only PDF must be readable before the listing is saved, so the seller finds out now
+    // instead of buyers hitting an error in the reader later.
+    if (
+      isPdfListing &&
+      deliveryMode === 'read_only' &&
+      form.fileUrl &&
+      validatedReaderRef.current !== form.fileUrl
+    ) {
+      setSaving(mode);
+      setStepError(null);
+      try {
+        const validation = await validateReaderPdf(form.fileUrl);
+        if (!validation?.ok || !validation.pageCount) {
+          throw new Error('That PDF could not be read. Upload a different file or allow downloads.');
+        }
+        validatedReaderRef.current = form.fileUrl;
+      } catch (e) {
+        const message =
+          e instanceof Error && e.message
+            ? e.message
+            : 'That PDF could not be read. Upload a different file or allow downloads.';
+        setSaving(null);
+        setStep(1);
+        setStepError(message);
+        if (!options.silent) toast.error(message);
+        return null;
+      }
+      setSaving(null);
+    }
+
     setSaving(mode);
     setStepError(null);
     try {
@@ -756,6 +825,7 @@ export default function ProductEditor() {
             : null,
         minHours: isService && form.pricingMode === 'hourly' ? minHoursValue : null,
         coverUrl: form.previewImage,
+        deliveryMode,
         status: nextStatus,
         visibility: form.visibility,
         whatIncluded,
@@ -769,6 +839,24 @@ export default function ProductEditor() {
           ? { fileUrl: form.fileUrl, fileName: form.fileName, mimeType: form.fileType, sizeBytes: form.fileSize }
           : null,
       );
+
+      // Build the reader pages right away. A preparation hiccup never fails the save; the reader
+      // retries lazily on first open and the seller can also save again.
+      if (form.fileUrl && isPdfListing) {
+        try {
+          await prepareReaderPdf(id);
+          validatedReaderRef.current = form.fileUrl;
+        } catch (prepareError) {
+          console.warn('[reader] could not prepare PDF after save:', prepareError);
+          if (!options.silent) {
+            const message =
+              prepareError instanceof Error && prepareError.message
+                ? prepareError.message
+                : 'The PDF could not be prepared for the Kith reader.';
+            toast(message, { icon: '⚠️' });
+          }
+        }
+      }
 
       const keptIds = new Set(lessons.map(l => l.id).filter(Boolean) as string[]);
       const removed = originalLessonIds.filter(lid => !keptIds.has(lid));
@@ -830,7 +918,7 @@ export default function ProductEditor() {
       // can still show its old draft card until a reload.
       void queryClient.invalidateQueries({ queryKey: ['studio-products'] });
       // Remember exactly what the server now holds, so autosave stops writing a redundant draft.
-      const savedForm: FormState = { ...form, slug: saved.slug };
+      const savedForm: FormState = { ...form, slug: saved.slug, deliveryMode };
       setForm(savedForm);
       lastSaved.current = contentSignature(savedForm, normalisedLessons);
       localStorage.removeItem(draftKey);
@@ -1109,7 +1197,8 @@ export default function ProductEditor() {
                 <div className="space-y-3">
                   <p className="text-sm font-semibold">Main file</p>
                   <p className="text-sm text-muted-foreground">
-                    The file buyers download. It stays private and is only shared with people who buy it.
+                    The file buyers receive. It stays private and is only shared with people who buy it.
+                    PDFs can be read inside Kith without sharing the original file; other files download.
                   </p>
                   <input ref={fileInput} type="file" hidden onChange={e => pickFile(e.target.files?.[0], 'file')} />
                   <DropZone
@@ -1147,6 +1236,60 @@ export default function ProductEditor() {
                       done={!!form.fileUrl}
                     />
                   </div>
+                </div>
+              )}
+
+              {form.fileUrl && isPdfFile(form.fileName, form.fileType) && (
+                <div className="space-y-3">
+                  <div>
+                    <p className="text-sm font-semibold">How buyers receive this PDF</p>
+                    <p className="text-sm text-muted-foreground">
+                      You can change this later. Buyers who purchased while downloads were allowed keep
+                      their download access.
+                    </p>
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {([
+                      {
+                        id: 'read_only' as const,
+                        label: 'Read only in Kith',
+                        hint: 'Buyers read every page in the Kith reader. The original PDF is never sent to their browser.',
+                        icon: <BookOpen size={17} className="shrink-0" />,
+                      },
+                      {
+                        id: 'download' as const,
+                        label: 'Allow download',
+                        hint: 'Buyers can read in Kith and also download the original PDF.',
+                        icon: <Download size={17} className="shrink-0" />,
+                      },
+                    ]).map(option => {
+                      const active = form.deliveryMode === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => set({ deliveryMode: option.id })}
+                          className={cn(
+                            'rounded-control border p-4 text-left transition-colors',
+                            active ? 'border-primary bg-primary/10' : 'border-border hover:border-border-strong',
+                          )}
+                        >
+                          <span className="flex items-center gap-2 text-sm font-semibold">
+                            {option.icon}
+                            {option.label}
+                          </span>
+                          <span className="mt-1 block text-xs text-muted-foreground">{option.hint}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {form.deliveryMode === 'read_only' && (
+                    <p className="text-xs text-muted-foreground">
+                      No download or print controls are shown in the reader. Existing buyers who purchased
+                      before you switched to read-only can still download the PDF.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -1462,7 +1605,17 @@ export default function ProductEditor() {
                     {chosenType?.label ?? '—'}
                   </dd>
                   <dt className="text-muted-foreground">Delivery</dt>
-                  <dd>{isService ? 'Service' : form.fileUrl ? 'File uploaded' : 'None'}</dd>
+                  <dd>
+                    {!form.fileUrl
+                      ? isService
+                        ? 'Service'
+                        : 'None'
+                      : isPdfFile(form.fileName, form.fileType)
+                        ? form.deliveryMode === 'read_only'
+                          ? 'PDF · Read only in Kith'
+                          : 'PDF · Download allowed'
+                        : 'File download'}
+                  </dd>
                   <dt className="text-muted-foreground">Lessons</dt>
                   <dd>{summaryLessons}</dd>
                   <dt className="text-muted-foreground">What's included</dt>

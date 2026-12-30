@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { toast } from 'react-hot-toast';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { AlertTriangle, ArrowUpRight, CreditCard, Download, Edit3, Eye, Megaphone, Package, Plus, ShoppingBag, Star, TrendingUp, Wallet } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, BookOpen, CreditCard, Download, Edit3, Eye, Megaphone, Package, Plus, ShoppingBag, Star, TrendingUp, Wallet } from 'lucide-react';
 import { auth } from '../firebase';
 import { supabase } from '../supabase';
 import { Badge, Button, Card, EmptyState, Skeleton } from '../components/ui';
@@ -21,6 +21,7 @@ import {
 import DashboardBilling from '../features/dashboard/DashboardBilling';
 import { summarizeRevenue, type RevenueSale } from '../features/dashboard/revenue';
 import { cn } from '../lib/cn';
+import { canDownloadPurchasedFile, isPdfFile } from '../lib/readerPolicy';
 
 type Tab = 'products' | 'sales' | 'purchases' | 'billing';
 
@@ -72,7 +73,16 @@ interface PurchaseRow {
   product_id: string;
   price_cents: number | null;
   created_at: string;
-  products: { title: string; product_type: string | null; cover_url: string | null; currency: string } | null;
+  products: {
+    title: string;
+    product_type: string | null;
+    cover_url: string | null;
+    currency: string;
+    creator_uid?: string | null;
+    delivery_mode?: string | null;
+    read_only_since?: string | null;
+    product_files?: Array<{ file_name: string | null; mime_type: string | null }> | null;
+  } | null;
 }
 
 const MONTHS = 6;
@@ -135,7 +145,7 @@ export default function Dashboard() {
           .limit(1000),
         supabase!
           .from('purchases')
-          .select('id, product_id, price_cents, created_at, products(title, product_type, cover_url, currency)')
+          .select('id, product_id, price_cents, created_at, products(title, product_type, cover_url, currency, creator_uid, delivery_mode, read_only_since, product_files(file_name, mime_type))')
           .eq('status', 'completed')
           .order('created_at', { ascending: false }),
         getCreatorBalance().catch(() => null),
@@ -494,23 +504,40 @@ export default function Dashboard() {
           />
         ) : (
           <ul className="space-y-3">
-            {purchases.map(p => (
-              <li key={p.id} className="flex items-center gap-4 rounded-card border border-border bg-surface p-4">
-                <div className="h-12 w-16 shrink-0 overflow-hidden rounded-control bg-muted">
-                  {p.products?.cover_url && <img src={p.products.cover_url} alt="" className="h-full w-full object-cover" />}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-semibold">{p.products?.title ?? 'Product'}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {new Date(p.created_at).toLocaleDateString()}
-                    {p.price_cents !== null && ` · ${formatPrice(p.price_cents, p.products?.currency ?? PAYMENT_CURRENCY)}`}
-                  </p>
-                </div>
-                <Button size="sm" variant="outline" loading={downloading === p.product_id} onClick={() => handleDownload(p.product_id)} leftIcon={<Download size={14} />}>
-                  Download
-                </Button>
-              </li>
-            ))}
+            {purchases.map(p => {
+              const file = Array.isArray(p.products?.product_files) ? p.products?.product_files[0] : null;
+              const isPdf = !!file && isPdfFile(file.file_name, file.mime_type);
+              const canDownload = canDownloadPurchasedFile(p.products, { created_at: p.created_at }, uid);
+              return (
+                <li key={p.id} className="flex flex-wrap items-center gap-4 rounded-card border border-border bg-surface p-4">
+                  <div className="h-12 w-16 shrink-0 overflow-hidden rounded-control bg-muted">
+                    {p.products?.cover_url && <img src={p.products.cover_url} alt="" className="h-full w-full object-cover" />}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold">{p.products?.title ?? 'Product'}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {new Date(p.created_at).toLocaleDateString()}
+                      {p.price_cents !== null && ` · ${formatPrice(p.price_cents, p.products?.currency ?? PAYMENT_CURRENCY)}`}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {isPdf && (
+                      <Link
+                        to={`/read/${p.product_id}`}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-semibold text-primary-foreground shadow-glow-primary transition-colors hover:bg-[var(--ds-primary-hover)]"
+                      >
+                        <BookOpen size={14} /> Read
+                      </Link>
+                    )}
+                    {canDownload && (
+                      <Button size="sm" variant="outline" loading={downloading === p.product_id} onClick={() => handleDownload(p.product_id)} leftIcon={<Download size={14} />}>
+                        Download
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         )}
 

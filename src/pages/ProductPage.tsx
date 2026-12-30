@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
+  BookOpen,
   Check,
   Download,
   Edit3,
@@ -37,6 +38,17 @@ import {
 import { downloadProduct, formatPrice } from '../lib/payments';
 import { renderRichText } from '../lib/richText';
 import { cn } from '../lib/cn';
+import { getReaderInfo, type ReaderInfo } from '../lib/reader';
+import {
+  canAccessReader,
+  canDownloadPurchasedFile,
+  isReadOnlyProduct,
+} from '../lib/readerPolicy';
+
+interface ProductPurchase {
+  id: string;
+  created_at: string | null;
+}
 
 interface Lesson {
   id: string;
@@ -75,7 +87,8 @@ export default function ProductPage() {
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [related, setRelated] = useState<MarketProduct[]>([]);
-  const [owned, setOwned] = useState(false);
+  const [purchase, setPurchase] = useState<ProductPurchase | null>(null);
+  const [readerInfo, setReaderInfo] = useState<ReaderInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [missing, setMissing] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -95,6 +108,7 @@ export default function ProductPage() {
     if (!supabase || !id) return;
     setLoading(true);
     setMissing(false);
+    setReaderInfo(null);
 
     const data = await fetchProductDetail(id);
     if (!data || (data.status !== 'published' && data.creator_uid !== uid)) {
@@ -104,7 +118,7 @@ export default function ProductPage() {
     }
     setProduct(data);
 
-    const [lessonRes, reviewRes, relatedRes, purchaseRes] = await Promise.all([
+    const [lessonRes, reviewRes, relatedRes, purchaseRes, readerRes] = await Promise.all([
       supabase
         .from('product_lessons')
         .select('id, section_title, title, duration_seconds, is_preview, content, position')
@@ -130,18 +144,21 @@ export default function ProductPage() {
       uid
         ? supabase
             .from('purchases')
-            .select('id')
+            .select('id, created_at')
             .eq('product_id', data.id)
             .eq('buyer_id', uid)
             .eq('status', 'completed')
             .maybeSingle()
         : Promise.resolve({ data: null }),
+      // Reader capabilities come from the server so page/download rules stay in one place.
+      getReaderInfo(data.id).catch(() => null),
     ]);
 
     setLessons((lessonRes.data ?? []) as Lesson[]);
     setReviews((reviewRes.data ?? []) as unknown as Review[]);
     setRelated((relatedRes.data ?? []) as MarketProduct[]);
-    setOwned(!!purchaseRes.data);
+    setPurchase((purchaseRes.data as ProductPurchase | null) ?? null);
+    setReaderInfo(readerRes);
     setLoading(false);
   }, [id, uid]);
 
@@ -150,7 +167,16 @@ export default function ProductPage() {
   }, [load]);
 
   const isOwner = !!product && uid === product.creator_uid;
-  const canDownload = isOwner || owned;
+  const owned = !!purchase;
+  const hasAccess = isOwner || owned;
+  const readOnly = product ? isReadOnlyProduct(product) : false;
+  const isPdf = readerInfo ? readerInfo.isPdf : readOnly;
+  // `canDownloadPurchasedFile` keeps owners and buyers of pre-read-only purchases able to download,
+  // while a new read-only buyer only gets the in-app reader.
+  const canDownload = product ? canDownloadPurchasedFile(product, purchase, uid) : false;
+  const canRead = readerInfo
+    ? readerInfo.canRead
+    : !!product && readOnly && canAccessReader(product, purchase, uid);
   const rating = product ? ratingOf(product) : null;
   const isFree = product?.price_cents === 0;
   const isService = product?.product_type === 'service';
@@ -272,6 +298,7 @@ export default function ProductPage() {
                 {product.visibility === 'unlisted' && <Badge variant="neutral">Unlisted</Badge>}
                 {owned && <Badge variant="success">In your library</Badge>}
                 {isOwner && <Badge variant="info">Your product</Badge>}
+                {readerInfo?.isPdf && readOnly && <Badge variant="neutral">Read only in Kith</Badge>}
               </div>
               <h1 className="font-display text-3xl font-extrabold tracking-tight md:text-4xl">
                 {product.title}
@@ -341,7 +368,7 @@ export default function ProductPage() {
             )}
 
             {(product.product_type === 'course' || lessons.length > 0) && (
-              <CurriculumSection lessons={lessons} canWatchAll={canDownload} />
+              <CurriculumSection lessons={lessons} canWatchAll={hasAccess} />
             )}
 
             {(product.license || product.refund_policy) && (
@@ -426,15 +453,33 @@ export default function ProductPage() {
                   </div>
                 </div>
 
-                {canDownload ? (
+                {isService && hasAccess ? (
                   <div className="space-y-3">
-                    {isService ? (
-                      <p className="rounded-control bg-success/10 px-4 py-3 text-sm text-success">
-                        {isOwner ? 'This is your service listing.' : 'You have booked this service.'}
-                      </p>
-                    ) : (
+                    <p className="rounded-control bg-success/10 px-4 py-3 text-sm text-success">
+                      {isOwner ? 'This is your service listing.' : 'You have booked this service.'}
+                    </p>
+                    <Link
+                      to="/library"
+                      className="block text-center text-sm font-semibold text-primary hover:underline"
+                    >
+                      Go to your library
+                    </Link>
+                  </div>
+                ) : !isService && (canRead || canDownload) ? (
+                  <div className="space-y-2.5">
+                    {canRead && (
+                      <Link
+                        to={`/read/${product.id}`}
+                        className="flex w-full items-center justify-center gap-2 rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground shadow-glow-primary transition hover:opacity-90"
+                      >
+                        <BookOpen size={18} />
+                        Read in Kith
+                      </Link>
+                    )}
+                    {canDownload && (
                       <Button
                         fullWidth
+                        variant={canRead ? 'outline' : 'primary'}
                         size="lg"
                         onClick={handleDownload}
                         loading={downloading}
@@ -490,7 +535,17 @@ export default function ProductPage() {
                     <>
                       <Perk>Instant access after payment</Perk>
                       <Perk>Secure checkout with Paystack</Perk>
-                      <Perk>Download any time from your library</Perk>
+                      {isPdf ? (
+                        readOnly && !canDownload ? (
+                          <Perk>Read in Kith — the original PDF stays private</Perk>
+                        ) : readOnly ? (
+                          <Perk>Read in Kith · your purchase still includes the downloadable PDF</Perk>
+                        ) : (
+                          <Perk>Read in Kith or download the PDF from your library</Perk>
+                        )
+                      ) : (
+                        <Perk>Download any time from your library</Perk>
+                      )}
                     </>
                   )}
                 </ul>

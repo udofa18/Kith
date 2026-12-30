@@ -35,6 +35,7 @@ import CreatorShop from './pages/CreatorShop';
 import ProductEditor from './pages/ProductEditor';
 import Onboarding from './pages/Onboarding';
 import LibraryPage from './pages/LibraryPage';
+import ReaderPage from './pages/ReaderPage';
 import BillingPage from './pages/BillingPage';
 import SocialFeed from './pages/SocialFeed';
 import PostDetails from './pages/PostDetails';
@@ -222,6 +223,7 @@ function AppRoutes({ user, onboardingRequired }: { user: any, onboardingRequired
       </Route>
       <Route path="/dashboard" element={<Navigate to="/studio" replace />} />
       <Route path="/library" element={priv(<LibraryPage />)} />
+      <Route path="/read/:id" element={priv(<ReaderPage />)} />
       <Route path="/payouts" element={<Navigate to="/studio/payouts" replace />} />
       <Route path="/billing" element={priv(<BillingPage />)} />
       <Route path="/settings" element={priv(<SettingsPage />)} />
@@ -244,6 +246,8 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
   const isOnboardingPage = location.pathname === '/onboarding';
   const isVerifyEmailPage = location.pathname === '/verify-email';
   const isLivePage = location.pathname.includes('/live');
+  // The PDF reader owns the whole viewport: no sidebar, nav, banner or compose button.
+  const isReaderPage = location.pathname.startsWith('/read/');
 
   // Marketing and discovery pages get the public header/footer. Detail pages
   // (an event, a product, an article, a creator) stay on the public surface too,
@@ -278,10 +282,17 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
     !isLoginPage &&
     !isVerifyEmailPage &&
     !isOnboardingPage &&
-    !isLivePage;
+    !isLivePage &&
+    !isReaderPage;
   // Unverified members see a slim banner across the signed-in app (not on public or onboarding pages).
   const showVerificationBanner =
-    !!user && !isPublicSurface && !isLoginPage && !isVerifyEmailPage && !isOnboardingPage && !isLivePage;
+    !!user &&
+    !isPublicSurface &&
+    !isLoginPage &&
+    !isVerifyEmailPage &&
+    !isOnboardingPage &&
+    !isLivePage &&
+    !isReaderPage;
 
   const queryParams = new URLSearchParams(location.search);
   // The community view keeps the open channel in the URL (?view=community&id=…&channelId=…).
@@ -312,7 +323,7 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
         </div>
       </main>
       {showSidebar && !isDesktop && <MobileNav user={user} />}
-      {activeSession && !isViewingVoiceChannel && (
+      {activeSession && !isViewingVoiceChannel && !isReaderPage && (
         <PersistentVoiceOverlay onReturn={handleReturnToVoice} />
       )}
       {user && !onboardingRequired && showSidebar && (

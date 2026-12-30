@@ -12,9 +12,16 @@
   "functions": {
     "api/media/feed/[action].ts": {
       "maxDuration": 60
+    },
+    "api/reader/[action].ts": {
+      "maxDuration": 60
     }
   },
   "rewrites": [
+    {
+      "source": "/api/components/:slug",
+      "destination": "/api/components?slug=:slug"
+    },
     {
       "source": "/sitemap.xml",
       "destination": "/api/sitemap"

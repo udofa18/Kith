@@ -9,15 +9,50 @@
  */
 import { supabaseAdmin } from './supabaseAdmin.js';
 import { firebaseApp, uidFromAuthHeader } from './firebaseApp.js';
+import { canDownloadPurchasedFile } from '../../src/lib/readerPolicy.js';
 
 const URL_TTL_MS = 5 * 60_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-interface DownloadResult {
+export interface DownloadResult {
   status: number;
   body: Record<string, unknown>;
 }
 const fail = (status: number, error: string): DownloadResult => ({ status, body: { error } });
+
+export interface DownloadAccessProduct {
+  creator_uid: string;
+  delivery_mode?: string | null;
+  read_only_since?: string | null;
+}
+
+export interface DownloadAccessPurchase {
+  created_at?: string | null;
+}
+
+/**
+ * Decides whether the caller may download the original file. Returns null when allowed, or the
+ * 403 response to send. Read-only listings still let owners and grandfathered buyers download;
+ * buyers of the read-only edition are sent to the in-app reader instead.
+ */
+export function checkDownloadAccess(
+  product: DownloadAccessProduct,
+  purchase: DownloadAccessPurchase | null,
+  uid: string,
+): DownloadResult | null {
+  if (product.creator_uid === uid) return null;
+  if (!purchase) return fail(403, 'Buy this product to download it');
+  if (!canDownloadPurchasedFile(product, purchase, uid)) {
+    return {
+      status: 403,
+      body: {
+        error: 'This PDF is read-only in Kith. Open it in the reader instead.',
+        code: 'READER_ONLY',
+      },
+    };
+  }
+  return null;
+}
 
 export async function createDownloadUrl(
   productId: string,
@@ -34,23 +69,27 @@ export async function createDownloadUrl(
 
     const { data: product, error: productError } = await db
       .from('products')
-      .select('creator_uid')
+      .select('creator_uid, delivery_mode, read_only_since')
       .eq('id', productId)
       .maybeSingle();
     if (productError) throw productError;
     if (!product) return fail(404, 'Product not found');
 
+    let purchase: { id: string; created_at?: string | null } | null = null;
     if (product.creator_uid !== uid) {
-      const { data: purchase, error: purchaseError } = await db
+      const { data: purchaseRow, error: purchaseError } = await db
         .from('purchases')
-        .select('id')
+        .select('id, created_at')
         .eq('buyer_id', uid)
         .eq('product_id', productId)
         .eq('status', 'completed')
         .maybeSingle();
       if (purchaseError) throw purchaseError;
-      if (!purchase) return fail(403, 'Buy this product to download it');
+      purchase = purchaseRow;
     }
+
+    const denied = checkDownloadAccess(product, purchase, uid);
+    if (denied) return denied;
 
     let query = db
       .from('product_files')

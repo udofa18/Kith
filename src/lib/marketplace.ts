@@ -73,6 +73,9 @@ export interface MarketProduct {
   deposit_percent?: number | null;
   deposit_amount_cents?: number | null;
   min_hours?: number | null;
+  /** PDF delivery: `read_only` reads in Kith; absent/`download` allows the original file. */
+  delivery_mode?: string | null;
+  read_only_since?: string | null;
   sales_count: number;
   rating_avg: number | string | null;
   rating_count: number;
@@ -91,7 +94,7 @@ export interface MarketQuery {
 
 /** Columns safe to show on any public surface. */
 export const MARKET_COLUMNS =
-  'id, slug, title, tagline, product_type, cover_url, creator_name, creator_uid, price_cents, currency, fee_payer, pricing_mode, deposit_percent, deposit_amount_cents, min_hours, sales_count, rating_avg, rating_count, status, visibility, created_at';
+  'id, slug, title, tagline, product_type, cover_url, creator_name, creator_uid, price_cents, currency, fee_payer, pricing_mode, deposit_percent, deposit_amount_cents, min_hours, delivery_mode, read_only_since, sales_count, rating_avg, rating_count, status, visibility, created_at';
 
 export type PricingMode = 'fixed' | 'deposit' | 'hourly';
 

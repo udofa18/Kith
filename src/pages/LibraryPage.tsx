@@ -5,6 +5,7 @@ import { toast } from 'react-hot-toast';
 import { supabase } from '../supabase';
 import { downloadProduct, getOrderStatus, isOrderId, OrderStatus, formatPrice, PAYMENT_CURRENCY } from '../lib/payments';
 import { LoadingBot } from '../components/loading/LoadingBot';
+import { canDownloadPurchasedFile, isPdfFile } from '../lib/readerPolicy';
 
 interface PurchaseRow {
   id: string;
@@ -18,6 +19,10 @@ interface PurchaseRow {
     cover_url: string | null;
     creator_name: string | null;
     currency: string;
+    creator_uid: string | null;
+    delivery_mode: string | null;
+    read_only_since: string | null;
+    product_files?: Array<{ file_name: string | null; mime_type: string | null }> | null;
   } | null;
 }
 
@@ -40,7 +45,7 @@ export default function LibraryPage() {
     if (!supabase) return;
     const { data, error } = await supabase
       .from('purchases')
-      .select('id, product_id, price_cents, created_at, products(title, slug, product_type, cover_url, creator_name, currency)')
+      .select('id, product_id, price_cents, created_at, products(title, slug, product_type, cover_url, creator_name, currency, creator_uid, delivery_mode, read_only_since, product_files(file_name, mime_type))')
       .eq('status', 'completed')
       .order('created_at', { ascending: false });
     if (!error) setPurchases((data as unknown as PurchaseRow[]) ?? []);
@@ -117,7 +122,12 @@ export default function LibraryPage() {
         </div>
       ) : (
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {purchases.map(p => (
+          {purchases.map(p => {
+            const file = Array.isArray(p.products?.product_files) ? p.products?.product_files[0] : null;
+            const isPdf = !!file && isPdfFile(file.file_name, file.mime_type);
+            // Purchases made before a listing switched to read-only keep their download access.
+            const canDownload = canDownloadPurchasedFile(p.products, { created_at: p.created_at });
+            return (
             <div
               key={p.id}
               className="group overflow-hidden rounded-[var(--ds-radius-lg)] border border-[var(--ds-border)] bg-[var(--ds-surface)] shadow-[var(--ds-shadow-soft)] hover:shadow-[var(--ds-shadow-lift)] transition-shadow"
@@ -144,16 +154,29 @@ export default function LibraryPage() {
                     </p>
                   )}
                 </Link>
-                <button
-                  type="button"
-                  onClick={() => handleDownload(p.product_id)}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-full border border-[var(--ds-border-strong)] px-4 py-2 text-sm font-semibold hover:border-[var(--ds-ring)] transition-colors"
-                >
-                  <Download size={16} /> Download
-                </button>
+                <div className="space-y-2">
+                  {isPdf && (
+                    <Link
+                      to={`/read/${p.product_id}`}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground shadow-glow-primary transition-colors hover:bg-[var(--ds-primary-hover)]"
+                    >
+                      <BookOpen size={16} /> Read in Kith
+                    </Link>
+                  )}
+                  {canDownload && (
+                    <button
+                      type="button"
+                      onClick={() => handleDownload(p.product_id)}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-full border border-[var(--ds-border-strong)] px-4 py-2 text-sm font-semibold hover:border-[var(--ds-ring)] transition-colors"
+                    >
+                      <Download size={16} /> Download
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

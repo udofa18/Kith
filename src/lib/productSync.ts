@@ -2,6 +2,7 @@ import { auth } from '../firebase';
 import { supabase } from '../supabase';
 import { toMinorUnits } from './payments';
 import { fetchProductDetail, makeProductSlug, type ProductDetail } from './marketplace';
+import { nextReadOnlySince, type DeliveryMode } from './readerPolicy';
 
 export interface ProductSaveInput {
   id: string;
@@ -22,6 +23,8 @@ export interface ProductSaveInput {
   depositAmountCents: number | null;
   minHours: number | null;
   coverUrl: string;
+  /** PDFs default to `read_only`; sellers can opt into `download`. Non-PDF files always download. */
+  deliveryMode: DeliveryMode;
   status: 'draft' | 'published' | 'paused' | 'archived';
   visibility: 'public' | 'unlisted';
   whatIncluded: string[];
@@ -68,6 +71,16 @@ export async function saveProductRecord(input: ProductSaveInput): Promise<{ id: 
   const slug = input.slug?.trim() || makeProductSlug(input.title, input.id);
   const priceCents = input.price > 0 ? toMinorUnits(input.price, input.currency) : 0;
 
+  // `read_only_since` is the cutoff for grandfathered downloads: entering read-only starts it,
+  // staying read-only preserves it, and going back to download clears it.
+  const { data: current, error: currentError } = await supabase
+    .from('products')
+    .select('delivery_mode, read_only_since')
+    .eq('id', input.id)
+    .maybeSingle();
+  if (currentError) throw new Error(currentError.message);
+  const readOnlySince = nextReadOnlySince(current, input.deliveryMode);
+
   const { error } = await supabase.from('products').upsert(
     {
       id: input.id,
@@ -88,6 +101,8 @@ export async function saveProductRecord(input: ProductSaveInput): Promise<{ id: 
       deposit_amount_cents: input.depositAmountCents,
       min_hours: input.minHours,
       cover_url: input.coverUrl.startsWith('https://') ? input.coverUrl : null,
+      delivery_mode: input.deliveryMode,
+      read_only_since: readOnlySince,
       status: input.status,
       visibility: input.visibility,
       what_included: input.whatIncluded,
