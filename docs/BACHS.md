@@ -3,6 +3,7 @@
 Status: **design only, no code yet.**
 Branch: `feat/bachs-payment-replacement`
 Sources: <https://docs.bachs.io> (llms.txt index, concepts, Connect, checkout, Elements, webhooks, fees, balances, subscriptions, virtual accounts, portal, idempotency).
+Requirements update: server key is **`BACHS_API_KEY`** in env; Kith wants a **custom embedded checkout** (Bachs Elements) — see D5 and §5.
 
 This document maps Kith's existing payment model (see `docs/PAYSTACK.md`) onto Bachs. It covers
 **users, user wallets, money flow, platform fees and payment UI**, plus the gaps in Bachs that Kith
@@ -18,7 +19,7 @@ has to design around.
 | D2 | How the seller share moves | **Destination charge** at checkout (`transfer_data` or `platform_fee`) | Money lands in the seller's connected account when the payment settles; one sale = one split, no second transfer to lose track of. |
 | D3 | Who pays Bachs processing fee | **Kith** (default for destination charges), reviewed per currency | On a destination charge Bachs takes its fee from the platform balance, out of Kith's commission. |
 | D4 | Who pays the ₦50 payout fee | **TBD** — creator (default) or Kith (`responsibilities.fees.collector = platform`, fixed at account creation) | Cannot be changed after a connected account is created. Decide before opening accounts. |
-| D5 | Checkout UI for v1 | **Hosted redirect** (`checkout_url`) for parity with Paystack; **overlay** (`bachs.js`) next; **Elements** only if Kith wants a custom embedded form | Redirect is the smallest change to the existing flow; overlay keeps users in-app. |
+| D5 | Checkout UI for v1 | **Custom embedded checkout with Bachs Elements** on a Kith-owned checkout page (`ui_mode: "embedded"`, `client_secret`, `/v1/bachs.js`) — Kith wants its own checkout UI, Bachs isolates card/PIN/OTP/3DS inputs | Required product direction. Hosted checkout (`checkout_url`) stays only as the fallback for subscriptions / unsupported surfaces, because Elements is one-time payments only. |
 | D6 | Subscriptions | **Do not cut over monthly NGN memberships yet** | Bachs subscriptions bill **USD cards only** today. NGN monthly memberships stay on Paystack until Bachs supports NGN recurring (or Kith reprices in USD, which must be a product decision, never a silent conversion). |
 | D7 | Money format at the boundary | Kith keeps integer minor units internally; the Bachs adapter converts to/from **decimal strings** | Bachs money is always a decimal string + ISO 4217 currency, never minor units. No floats anywhere. |
 | D8 | Source of truth | **Bachs webhooks** for payment/payout state; **Kith ledger** for "what we owe whom" (hold, withdrawable, refunds); reconcile both daily | Redirects and browser events are never fulfilment signals. |
@@ -214,7 +215,7 @@ to an ops queue.
 | Object | ID | Purpose |
 | - | - | - |
 | Product | `prod_…` | Catalog item (optional for Kith if `pricing` is used) |
-| Checkout session | `chk_…` | Price + customer + `checkout_url` (hosted/overlay) or `client_secret` (embedded) |
+| Checkout session | `chk_…` | Price + customer + `client_secret` for Kith's embedded checkout (`ui_mode: "embedded"`); hosted/overlay sessions return `checkout_url` instead |
 | Charge / payment | `ch_…` | The actual attempt; needed for refunds and disputes |
 | Transfer | `tr_…` | Move available money between platform and connected account (`kind`: `manual`, `payout`, `negative_balance`) |
 | Platform fee | `pf_…` | Record of Kith's cut on a split charge |
@@ -227,16 +228,27 @@ to an ops queue.
 1. **Price on the server.** Browser calls `POST /api/payments/checkout-options` → server prices
    from Postgres/Firestore and returns currency, amount, and available payment corridors. The client
    never sends an amount.
-2. **Create checkout session** (`POST /v1/checkout-sessions`, `Idempotency-Key: checkout-<orderId>`):
+2. **Create embedded checkout session** (`POST /v1/checkout-sessions`,
+   `Idempotency-Key: checkout-<orderId>-<attempt>`):
+   - `ui_mode: "embedded"` — the response returns `checkout_id` and a short-lived `client_secret`
+     (no `checkout_url`, it is `null`). The amount and currency are locked server-side; the
+     `client_secret` only authorizes paying this one session until `expires_at`.
    - `pricing: { currency, amount: "10000.00" }` (decimal string) — or `product_cart` with a Kith
      product id if the catalog is mirrored into Bachs. Using `pricing` first avoids syncing the
      catalog.
-   - `customer: { email, name }`, `reference: <kith order id>` (unique per org **forever**, ≤128
-     chars, cannot be reused while an open session with it exists), `metadata: { orderId, kind,
-     targetId, buyerId }` (≤20 key/value, ≤10 KB).
-   - `success_url`, `cancel_url` — must be public http(s); **localhost is refused even in sandbox**
-     → use a tunnel for local testing.
-   - `payment_method_types` — restrict to the corridors Kith wants (see §3.5).
+   - `customer: { email, name }` optional — omit it to let the buyer type their email in Kith's own
+     checkout UI, then call `checkout.updateEmail(email)` (once; cannot overwrite an email already
+     attached to the session). `customer` is required only for subscriptions.
+   - `reference`: `<orderId>-<attempt>` (unique per org **forever**, ≤128 chars, even after
+     expiry — a retry after `checkout.expired` needs a new attempt suffix or Bachs rejects the
+     duplicate). `metadata: { orderId, kind, targetId, buyerId }` (≤20 key/value, ≤10 KB) is the
+     canonical link back to the Kith order.
+   - `success_url` (required): public `http(s)` address where redirect-based methods (OPay, some
+     card issuers / 3DS) send the buyer back; Bachs appends `?checkout_id=…&redirect_status=…`.
+     **`localhost` is refused even in sandbox** → use a tunnel for local testing. In pure
+     embedded card flows the buyer never leaves the page.
+   - `payment_method_types` — optional; restrict to the corridors Kith offers (see §3.5). Omit to
+     let the session offer every enabled corridor.
    - Split rules:
      - **Seller sale**: `transfer_data: { destination: acct_seller, amount: "<seller share>" }`
        **or** `platform_fee: "<Kith commission>"`. Send exactly one, never both. The other side is
@@ -245,11 +257,22 @@ to an ops queue.
        the platform balance.
      - A destination charge needs either `platform_fee` or `transfer_data.amount`, each > 0 and <
        gross, rounded half-up to currency precision. A value that rounds to zero is refused.
-   - Kith inserts the order row first (`provider = 'bachs'`, status `pending`, `provider_checkout_id`
-     = `chk_…`) then calls Bachs. Store the checkout id before redirecting.
-3. **Buyer pays** on `checkout_url` (hosted or overlay). Methods are chosen by Bachs from the
-   corridors enabled on the account and the session currency.
-4. **Result arrives twice, unordered** — `checkout.completed` and `collection.succeeded`. Either can
+   - Kith inserts the order row first (`provider = 'bachs'`, status `pending`,
+     `provider_checkout_id = chk_…`, `provider_reference`, `client_secret` stored server-side
+     against the attempt) then calls Bachs. The browser receives only `checkout_id`,
+     `client_secret`, the checkout script origin, and the public order summary — never the API key.
+3. **Buyer pays inside Kith's checkout page** (custom embedded Elements; see §5.2–5.4). Kith renders
+   the page, order summary, currency, method chooser and Pay button; Bachs renders card/PIN/OTP/3DS
+   inputs in isolated iframes. Methods offered come from the session (`checkout.paymentMethods`,
+   `checkout.currencies`, `checkout.networks`, `checkout.cryptoAssets`), which Bachs derives from the
+   account's enabled corridors, the session currency and its minimums.
+4. **Redirect-based methods and reloads.** OPay and some card issuers take the buyer out to approve
+   and return them to `success_url?checkout_id=…&redirect_status=succeeded|processing|failed`.
+   `redirect_status` is a display hint only: the return page re-reads status with the stored
+   `client_secret` (`retrieveCheckout(clientSecret)` or re-running `initCheckout` with the same
+   `client_secret`) and lifts the session's existing state (`succeeded`, `requires_action`,
+   `processing` — do not call `updateCurrency`/`updatePaymentMethod` while a payment is running).
+5. **Result arrives twice, unordered** — `checkout.completed` and `collection.succeeded`. Either can
    come first. Fulfil on whichever arrives first, **once**:
    - `checkout.completed`: check `data.payment_status === "paid"` (a free checkout sends only this,
      with no money).
@@ -263,20 +286,20 @@ to an ops queue.
      1–1440). UI prompts to start over.
    - `collection.underpaid`: crypto only; not in scope while Kith sticks to NGN/USD cards and
      transfers.
-5. **Grant and write ledger.** On verified fulfilment: grant entitlement / registration / boost /
+6. **Grant and write ledger.** On verified fulfilment: grant entitlement / registration / boost /
    membership, and write ledger entries:
    - seller share (`sale_seller_share`, status `pending_settlement` until Bachs settles),
    - Kith commission (`platform_fee`),
    - Bachs processing fee (from the payment's `fees.amount` / `processing_fee`, paid by platform) for
      reporting only — it is already netted out at Bachs, not a Kith credit.
-6. **Settlement and share transfer.**
+7. **Settlement and share transfer.**
    - Bachs moves the payment from pending to available at settlement (NGN immediate; USD 2 days at
      09:00 UTC; weekend → Monday). The seller share moves with it.
    - `transfer.created` with `kind: "payout"` and `source_charge_id` is the confirmation the seller's
      share landed. **Do not** send a second transfer for the same sale.
    - Kith flips ledger entries `pending_settlement → held`, then `held → withdrawable` when the hold
      elapses.
-7. **Payout / withdrawal** (existing `/studio/payouts`, minimum ₦1,000):
+8. **Payout / withdrawal** (existing `/studio/payouts`, minimum ₦1,000):
    - Creator requests withdrawal → Kith reserves it in the ledger (`request_creator_payout`),
      requires `payouts` capability active and a default destination.
    - `POST /v1/payouts` with `X-Account-Id: acct_seller`, `amount` (what arrives), `destination`
@@ -292,7 +315,7 @@ to an ops queue.
      stricter and stays.
    - Later option: set a payout schedule on each connected account (`POST /v1/balance_settings` with
      `X-Account-Id`, `daily`/`instant`). Not for v1 because it bypasses Kith's hold/request model.
-8. **Refund and dispute** (see §3.4).
+9. **Refund and dispute** (see §3.4).
 
 ### 3.3 Subscriptions (community monthly memberships)
 
@@ -302,6 +325,10 @@ to an ops queue.
   sessions become one-time checkouts.
 - Subscriptions bill **USD cards only** today. An NGN monthly price cannot be subscribed with
   Bachs. No silent conversion of existing naira prices.
+- **Bachs Elements (the embedded checkout Kith is adopting) is one-time payments only.** When
+  subscriptions move to Bachs they start from a normal **hosted checkout** (`checkout_url`) for the
+  recurring product, not from the embedded one-time flow. Existing NGN monthly memberships stay on
+  Paystack meanwhile (D6).
 - Cancelling / changing plans: `PATCH /v1/subscriptions/{sub_id}`, `DELETE /v1/subscriptions/{sub_id}`,
   or the hosted **customer portal** (create a portal session `POST /v1/customers/{cust}/portal-sessions`
   server-side and redirect; the URL is a short-lived credential — never log or store it).
@@ -488,77 +515,219 @@ deduction — it is a platform cost.
 
 ## 5. Payment UI
 
+Requirement: **Kith wants a custom embedded checkout** — its own checkout page and design, with
+Bachs Elements providing the secure payment inputs. One-time payments only (subscriptions stay on
+the hosted flow when they move; see §3.3). Hosted redirect and overlay are no longer the primary
+plan.
+
 ### 5.1 Surfaces and who owns what
 
-| Surface | Route (existing) | Change |
+| Surface | Route (existing / new) | What Kith owns | What Bachs owns |
+| - | - | - | - |
+| Checkout options | `POST /api/payments/checkout-options` | Prices the order; returns currency, amount, `providers: ['bachs']`, enabled method families for that currency | — |
+| Checkout create | `POST /api/payments/checkout` | Creates order row (`pending`), creates embedded session (`ui_mode: "embedded"`), stores `checkout_id`/`client_secret` against the attempt; returns `{ provider: 'bachs', orderId, checkoutId, clientSecret, checkoutOrigin, expiresAt }` | Locks amount and currency on the session |
+| Checkout page (new, Kith domain) | Kith route (e.g. `/checkout/:orderId`) | Page layout, order summary, email/name fields, currency display, Pay button, loading/error/retry states; method chooser and bank-transfer / OPay instruction screens on the composable path (the drop-in Payment Element renders its own picker) | Card inputs, PIN/OTP/address/3DS verification, card network tokenisation, method availability (`paymentMethods`, `currencies`, `networks`, `cryptoAssets`) |
+| Bachs checkout script | loaded by the checkout page | Chooses sandbox vs live script origin from server config; sets CSP | `https://checkout.bachs.io/v1/bachs.js` (live) / `https://sandbox-checkout.bachs.io/v1/bachs.js` (sandbox) |
+| Return page | `/library` and order/product pages | Reads `?checkout_id=…&redirect_status=…` (OPay / 3DS returns), resolves the order via `checkout_id`, fetches the stored `client_secret` from Kith's server, shows "Confirming…" and polls the Kith order | `retrieveCheckout(clientSecret)` status summary |
+| Hosted checkout | Bachs-hosted (`checkout.bachs.io`) | Fallback only: subscriptions (recurring products) and emergency/unsupported browsers | Entire page |
+| Creator payouts | `/studio/payouts` | "Set up payouts" → payout-destination link; withdraw → Bachs payout; statuses from ledger | Hosted bank page (account link) |
+| Billing / memberships | `/billing`, BillingSection | Receipts/invoices; "Manage billing" → customer portal session (when subscriptions move) | Hosted customer portal |
+| Admin / ops | (new) | Webhook log, refund/dispute queue, reconciliation | — |
+
+### 5.2 Checkout flow (embedded, v1)
+
+1. User taps Buy on a product / ticket / boost / one-time membership. Kith calls `checkout-options`;
+   the server prices the order and returns currency, amount and the method families available.
+2. Kith opens its **own checkout page/panel**: order summary (server-priced), seller, email field
+   (prefilled when signed in), currency, method options (Card / Bank transfer / OPay for NGN; Card
+   for USD), fee/terms and the Pay button. Nothing is charged yet.
+3. On mount or first Pay click, the page calls `POST /api/payments/checkout`. The server:
+   - inserts the order (`provider = 'bachs'`, status `pending`),
+   - creates the session with `ui_mode: "embedded"` (§3.2 step 2) — `pricing`, `customer` (or omit
+     and let the page call `updateEmail`), `reference: <orderId>-<attempt>`, `metadata`,
+     `success_url`, optional `payment_method_types`,
+   - stores `checkout_id`, `client_secret`, `reference` against the attempt and returns only
+     `checkoutId`, `clientSecret`, `checkoutOrigin`, `expiresAt` to the browser. The API key never
+     reaches the browser.
+4. The page loads the Elements script from `checkoutOrigin`, calls
+   `window.Bachs().initCheckout({ clientSecret, appearance, fonts })` (or the drop-in Payment
+   Element; see §5.3), and mounts the Bachs boxes into Kith's form.
+5. Buyer picks a method and clicks Pay → `checkout.confirm()`. The page reacts to `change` /
+   `succeeded` / `failed` / `error` events, shows inline errors, keeps the button enabled while
+   `requires_action` needs a PIN/OTP/address, and renders bank-transfer / OPay / crypto instructions
+   when it owns those screens.
+6. **Never fulfil from `confirm()`, `succeeded`, or `redirect_status`.** The page shows
+   "Confirming your payment…" and polls the **Kith order** (updated by the webhook). Success, receipt
+   and entitlement only after the order is `paid`. The same webhook/reconciliation rules as §3.2
+   step 5 apply unchanged.
+
+### 5.3 Two ways to use Elements on Kith's page
+
+| Level | API | Kith builds | Bachs builds | Recommendation |
+| - | - | - | - | - |
+| **Drop-in Payment Element** (embedded widget) | `bachs.elements({ clientSecret, appearance, fonts })` → `elements.create("payment", { layout: "accordion" \| "tabs", branding: "auto" \| "never", defaultValues })` → `elements.mount("#payment-element")` → `bachs.confirmPayment({ elements })` | The page, order summary, email/name, currency display, Pay button, loading/error states | Method picker, fields, verification, bank-transfer / OPay / mobile-money / crypto instructions inside the widget | **v1 default** — fastest custom embedded checkout; Kith's page and brand, Bachs' method flows |
+| **Composable Elements** (full custom layout) | `checkout = await bachs.initCheckout({ clientSecret, appearance, fonts })`; `checkout.create("payment" \| "card" \| "cardNumber" \| "cardExpiry" \| "cardCvc" \| "verification")`; `updateCurrency`, `updatePaymentMethod`, `updateNetwork`, `updatePhoneNumber`, `updateCryptoAsset`, `confirm`, `resendVerification`, `cancelPayment`, `markTransferSent`, `switchBankAccount` | Everything outside the iframes, incl. method tabs, card box/split fields, `verification` box, and its own bank-transfer / OPay / mobile-money / crypto screens rendered from `checkout.instructions` | Only the mounted secure boxes and the confirmation/status API | Phase 2 if the Kith design must own every control |
+
+Rules that apply to both:
+
+- One checkout session per attempt; reuse it while the buyer switches methods/currency. Do not
+  create a new session with the same `reference` while the current one is open.
+- Only one of `payment` (Payment Element), `card`, or split fields (`cardNumber`/`cardExpiry`/
+  `cardCvc`) may be mounted in a session. A `verification` box must be mounted alongside `card`,
+  split fields, OPay, or custom mobile money before `confirm()`.
+- Split card fields work **only for NGN cards** (currency must be `NGN`). For USD (or any non-NGN)
+  cards use the single `card` box. The drop-in Payment Element handles both.
+- Keep Kith's checkout layout single-column on mobile; the Bachs boxes are transparent by default
+  so they sit on Kith's card surface.
+
+### 5.4 Elements integration contract
+
+**Script loading and CSP**
+
+- Load the script as a plain `<script src="…/v1/bachs.js">` — **no `type="module"`** (the SDK reads
+  `document.currentScript.src` to locate its iframe origin).
+- Never load the old overlay script (`/bachs.js`) on the same page as `/v1/bachs.js`; both define
+  `window.Bachs` and overwrite each other.
+- Sandbox: `https://sandbox-checkout.bachs.io/v1/bachs.js`; live: `https://checkout.bachs.io/v1/bachs.js`.
+  The server picks the origin from the key mode (`BACHS_API_KEY` prefix / `BACHS_API_BASE`) and
+  returns it as `checkoutOrigin`; add that host to **both** `script-src` and `frame-src` in CSP.
+- No publishable key. `client_secret` is the only browser credential: scoped to this one session and
+  valid until `expires_at`; treat it as sensitive (do not log it in analytics, do not put it in
+  shareable URLs). Kith's server must return it only to the buyer who owns the order (signed-in
+  user) or via a short-lived unguessable order token for guest checkout.
+
+**Session snapshot and events**
+
+- `initCheckout` returns the `checkout` object; it emits `change` on every movement (also
+  `succeeded`, `failed`, `error`, `processing` on composable checkout). Render from the snapshot:
+  `amount`, `amountCurrency`, `currency`, `currencies`, `expiresAt`, `quoteExpiresAt`, `email`,
+  `name`, `paymentMethods` (families: `card`, `bank_transfer`, `opay`, `mobile_money`, `crypto`),
+  `paymentMethod` (active family), `method` (corridor, e.g. `NGN_CARD`), `status`, `chargeId`,
+  `verification`, `instructions`, `cryptoDeposit`, `networks`, `cryptoAssets`.
+- `amount` can be `null` briefly while a fresh quote loads — show a skeleton, do not render `NaN`.
+- Errors from `checkout.on("error", ({ code, message }) => …)` are shown inline; `payment_being_confirmed`
+  means the buyer may have paid — hide buttons and wait for `succeeded`; `payment_check_failed` means
+  retry shortly.
+
+**`confirm()` outcomes and UI**
+
+| Result | Meaning | Kith UI |
 | - | - | - |
-| Checkout options | `POST /api/payments/checkout-options` | Provider list returns `bachs`; add `payment_methods`/corridors from Bachs when needed |
-| Checkout create | `POST /api/payments/checkout` | Server prices, creates order + Bachs session, returns `{ provider: 'bachs', checkoutUrl, orderId }` |
-| Hosted checkout page | Bachs-hosted (`checkout.bachs.io`) | Bachs renders card/transfer/OPay UI; Kith never sees card data |
-| Overlay | Kith page + `https://checkout.bachs.io/bachs.js` | Modal via `Bachs.Checkout.open({ checkoutUrl })` |
-| Return page | `/library` and order/product pages | Reads `?checkout_id=`; shows "Confirming payment…" and polls the Kith order |
-| Creator payouts | `/studio/payouts` | "Set up payouts" → payout-destination link; withdraw → Bachs payout; statuses from ledger |
-| Billing / memberships | `/billing`, BillingSection | Receipts/invoices; "Manage billing" → Bachs customer portal session (when subscriptions move) |
-| Billing | `/billing` | unchanged UX; provider label changes |
-| Admin / ops | (new) | Webhook log, refund/dispute queue, reconciliation |
+| `{ paymentIntent: { status: "succeeded", id } }` | Paid immediately | Confirmation/pending screen; wait for webhook/order `paid` |
+| `{ paymentIntent: { status: "requires_action", action } }` | PIN, OTP, billing address, phone approval or 3DS needed | Keep the Pay button active; label it **Submit PIN** / **Verify code** / **Verify address** from `verification.type`; show **Resend** when `verification.canResend` (`checkout.resendVerification()`) |
+| `{ status: "processing", instructions? }` | Bank transfer, crypto, phone approval, issuer settlement, or OPay redirect pending | Render `instructions` (bank details / deposit address + QR) or a waiting state; listen for `succeeded` / `failed` |
+| `{ status: "requires_payment_method" }` | Provider card form still needs input | Let the buyer complete the mounted card form and submit again |
+| `{ error: { message, code?, field?, decline_code? } }` | Validation, price change or decline | Show `error.message` inline; field errors highlight the Kith field (`error.field`) |
 
-### 5.2 Checkout UI flow (v1: hosted redirect)
+**Method switching, locking and cancellation**
 
-1. User taps Buy on a product / ticket / boost / membership. Kith calls `checkout-options`; server
-   returns currency, amount, and `providers: ['bachs']` (plus any others still live).
-2. User picks a method group if Kith shows one (Card / Bank transfer / OPay for NGN; Card for USD).
-   Kith calls `POST /api/payments/checkout`; the server creates the order row (`pending`) and the
-   Bachs checkout session, persists `checkout_id`, returns `checkout_url`.
-3. Browser redirects to `checkout_url`. Bachs shows its hosted page: order summary, enabled payment
-   methods for the session currency, its own loading/error states.
-4. On completion Bachs redirects to `success_url` with `?checkout_id=chk_…` appended; cancel goes to
-   `cancel_url`. **Neither proves payment.**
-5. Return page: show a "Confirming your payment" state, read the Kith order (server-side poll of
-   the order row, which the webhook updates), then success or "still processing" (for bank transfer
-   / settlement delay) or failure with retry. Do not fulfil or show a receipt before the order is
-   `paid` in Kith.
-6. If the session expires (`checkout.expired`, default 60 min) the UI offers "Pay again" which
-   creates a **new** session for the same order.
+- Before `confirm()`: switch freely with `updatePaymentMethod` / `updateCurrency` (destroy a mounted
+  `card` box before leaving card, create a fresh one if coming back).
+- After `confirm()` starts an attempt the session locks; calling `updatePaymentMethod`,
+  `updateCurrency`, `updateNetwork`, `updatePhoneNumber` or `updateCryptoAsset` throws
+  `"A payment is already under way."` Call `await checkout.cancelPayment()` first.
+- `cancelPayment()` returns `undefined` on success, `false` when refused or when no attempt is
+  active, and throws on network failure. Compare with `=== false`. On `false`, stay on the screen and
+  show the `error` message. Refusal reasons: `payment_being_confirmed` (provider has or may have the
+  money → hide buttons, wait for `succeeded`; after ~8 s re-show with the message) and
+  `payment_check_failed` (provider did not answer → retry shortly). No code means the payment can no
+  longer be cancelled (money arrived or the bank already has it).
+- Warn once next to the Pay button: "Already approved it? Wait here so you don't pay twice." If a
+  second payment arrives for an order that is already paid, do not grant twice (order claim is
+  idempotent); flag it for refund.
 
-### 5.3 Overlay checkout (`bachs.js`) — v1.1
+**Email, name, currency**
 
-- Load `https://checkout.bachs.io/bachs.js` (npm `@bachs/js` → `loadBachs()`). Never load both
-  `/bachs.js` and `/v1/bachs.js` on one page.
-- `Bachs.Initialize({ onEvent })` once on app load; on Pay click fetch a **fresh** `checkout_url`
-  from Kith's server and call `Bachs.Checkout.open({ checkoutUrl })`.
-- Events drive UI only: `checkout.opened`, `checkout.loaded`, `checkout.ready` (hide loading),
-  `checkout.completed` (show success screen), `checkout.failed` (retry prompt), `checkout.expired`
-  (start over), `checkout.closed` (reset button state), `checkout.error` (log message).
-- **Never fulfil from the browser event** — a buyer can close the overlay after paying before the
-  handler runs. The server webhook is the source of truth.
-- Card data stays in Bachs' iframe; amounts are fixed server-side; the SDK origin-locks messages.
+- `checkout.updateEmail(email)` only if Kith omitted `customer` at session creation; once an email
+  is attached it cannot be changed (`updateName` is separate). Email validation errors surface from
+  `confirm()`/`updateEmail` as `error.message`.
+- Kith displays the listing currency; no silent conversion. For v1 lock one currency per listing
+  (NGN listings → `NGN_CARD`, `NGN_BANK_TRANSFER`, `NGN_OPAY`; USD listings → `USD_CARD`). A future
+  currency switcher drives `checkout.currencies` + `updateCurrency()` and must be priced
+  server-side with `pricing.currency_options` — never client-converted.
 
-### 5.4 Bachs Elements — later, only if Kith wants a custom embedded checkout
+**Verification box**
 
-- `ui_mode: "embedded"` on the session returns `client_secret` instead of `checkout_url`; frontend
-  loads `https://checkout.bachs.io/v1/bachs.js` (sandbox:
-  `https://sandbox-checkout.bachs.io/v1/bachs.js`) and calls `initCheckout({ clientSecret })`.
-- Three levels: **Payment Element** (prebuilt drop-in, all methods), **Card box** (own layout + card
-  + verification), **split card fields** (NGN cards only). One-time payments only.
-- Needs its own UI for bank-transfer/OPay/mobile-money/crypto instructions when not using the
-  Payment Element; adds CSP entries (`script-src` + `frame-src` for the checkout host).
-- Not needed for parity with the current Paystack redirect flow.
+- Mount `verification` before `confirm()` for card box, split fields, OPay and custom mobile money.
+- `checkout.create("verification", { actions: "never" })` hides Bachs' built-in Resend/Cancel so
+  Kith renders its own (call `resendVerification()` / `cancelPayment()`).
+- `checkout.create("verification", { address: "never" })` + `checkout.confirm({ billingAddress })`
+  keeps billing-address fields in Kith's design; only send fields listed in `verification.fields`
+  (`line1`, `line2`, `city`, `state`, `postalCode`, `country` — camelCase; `country` is a 2-letter
+  ISO code).
+- Limits per attempt: 3 PIN submissions, 5 OTP submissions, 3 OTP resends. On the limit, cancel or
+  start a new attempt (new session/attempt on the still-open session).
 
-### 5.5 Return page and app state mapping
+**Method-specific UI (v1: cards, NGN bank transfer, OPay)**
+
+- **Card (NGN or USD)**: composable path uses one `card` box (all currencies) — USD cards never use
+  split fields. Payment Element path needs no card work.
+- **Bank transfer (NGN, `NGN_BANK_TRANSFER`)**: `confirm()` returns
+  `instructions: { type: "bank_transfer", bank, accountNumber, accountName, amount, currency, expiresAt }`.
+  Kith renders the transfer screen (copy account number, expiry countdown, "I have sent the money" →
+  `checkout.markTransferSent()`, "Try another bank" → `checkout.switchBankAccount()`, "Pay another
+  way" → `cancelPayment()` then `updatePaymentMethod()`). A transfer for less than the amount is
+  refused by the provider; keep waiting for `succeeded`/webhook.
+- **OPay (`NGN_OPAY`)**: mount `verification`, select `opay`, `confirm()` sends the browser to OPay
+  and back to `success_url`. On return the `verification` box offers "Continue to OPay" / "Use
+  another method" (unless `actions: "never"`). Sandbox skips the OPay page and completes
+  automatically. **OPay payments cannot be refunded** — decide whether to offer OPay in v1 (gap #6).
+- **Mobile money / crypto**: out of scope for v1; the same composable API applies later
+  (`updateNetwork`, `updatePhoneNumber`, `updateCryptoAsset`, crypto deposit `instructions` + QR,
+  `cryptoDeposit.status` / `amountReceived` / `amountRemaining`; `collection.underpaid` for partial
+  crypto).
+
+**Appearance / design system**
+
+- `appearance: { theme: "bachs" | "night" | "flat", labels: "above" | "floating", inputs: "spaced" | "condensed", variables: { colorPrimary, colorText, fontFamily, borderRadius }, rules: { ".Input": { … }, ".Input:focus": { … } } }`,
+  plus `fonts: [{ cssSrc }]` for Kith's web font. Map Kith's design tokens (primary colour, radius,
+  font, light/dark) to these variables; `checkout.updateAppearance({ theme: "night" })` toggles dark
+  mode at runtime.
+- `branding: "never"` hides the "Secured by Bachs" footer in the Payment Element if Kith wants no
+  co-brand line; default keeps it.
+- Kith owns all surrounding UI: checkout shell, order summary, currency, method selector, Pay
+  button (with its loading/disabled states), inline errors, skeletons, "Already approved it? Wait
+  here…" note, and the transfer/OPay screens when using composable Elements.
+
+### 5.5 Return page, resume and state mapping
+
+- **Card payments stay on Kith's page** — no redirect; `succeeded` / `failed` events drive UI, then
+  poll the Kith order.
+- **OPay / 3DS returns** land on `success_url?checkout_id=chk_…&redirect_status=succeeded|processing|failed`.
+  The return page resolves the Kith order by `checkout_id`, asks Kith's server for the attempt's
+  stored `client_secret`, and calls `window.Bachs().retrieveCheckout(clientSecret)` (or re-runs
+  `initCheckout({ clientSecret })`). `redirect_status` is a display hint only; `"processing"` can
+  also mean the buyer came back without finishing.
+- **Resume after reload / leaving mid-payment**: `initCheckout` with the **same** `client_secret` and
+  read `checkout.status` first:
+  - `succeeded` → show the thank-you/pending screen;
+  - `requires_action` / `processing` → show the running state, mount a `verification` box, do **not**
+    call `updateCurrency`/`updatePaymentMethod`; instructions arrive with the next `change` event;
+  - anything else → normal method form.
+- **Expiry**: sessions last 60 minutes by default (`expires_in_minutes` accepts 1–1440). After
+  `expiresAt` the session takes no new payments: create a new session
+  (new `reference` attempt suffix) for the same order. A bank transfer sent just before expiry may
+  still arrive — wait for the webhook before telling the buyer it did not pay.
+- **Return page never fulfils.** It only renders.
+- Legacy `?order=<id>&provider=paystack` returns keep working during the drain; Bachs returns use
+  `?checkout_id=chk_…`. Resolve orders via the stored `checkout_id` → order mapping, never from a
+  bare order id.
 
 | Bachs / Kith state | What the UI shows |
 | - | - |
-| `pending` (session open) | "Waiting for payment" / retry |
-| `checkout.completed` with `payment_status: paid` / `collection.succeeded` | Success → poll Kith order until `paid` |
-| `collection.failed` | Attempt failed, checkout still open → "Try again" on same session |
-| `checkout.expired` | Session ended → "Pay again" (new session) |
-| Paid but Bachs hasn't settled (USD card up to 2 days) | Paid receipt visible immediately; creator balance shows pending |
+| In-progress session (`open`, no attempt) | Kith checkout form; method selector active |
+| `confirm()` → `requires_action` (PIN / OTP / address / 3DS) | Verification box active; button label changes to Submit PIN / Verify code / Verify address; inline errors |
+| `confirm()` → `processing` (bank transfer / OPay / issuer) | Transfer instructions or "Approve in OPay / waiting for your bank"; countdown; no double-pay |
+| `confirm()` → `requires_payment_method` | Retry/correct the mounted card form |
+| `error` | Inline message under the form; field highlighted; retry allowed |
+| `succeeded` before webhook | "Confirming your payment…" → poll Kith order |
+| Kith order `paid` | Success screen + receipt; creator balance pending until Bachs settles |
+| `collection.failed` | Attempt failed, session still open → retry on same session |
+| `checkout.expired` / `expiresAt` passed | "Payment session expired" → Pay again (new attempt/new session) |
+| OPay/3DS return with `redirect_status` | Return page reads real status via `retrieveCheckout(clientSecret)`; never shows paid on `redirect_status` alone |
+| Paid, Bachs not settled (USD card up to 2 days) | Receipt visible; creator balance shows pending settlement |
 | Refund `processing` → `paid`/`failed` | Buyer: "Refund on its way" → "Refunded"; failure returns to available |
 | Payout `pending`/`processing` → `paid`/`failed` | Creator: "Withdrawal requested" → "Paid"; failed → amount back in wallet |
-
-Query param changes: today the return reads `?order=<id>&provider=paystack`; with Bachs the redirect
-appends `?checkout_id=chk_…` — the return page must tolerate both and resolve the Kith order via
-`checkout_id` → order mapping (never trust an order id alone as proof).
 
 ### 5.6 Creator Studio payout UI (replacing Paystack bank resolve)
 
@@ -613,19 +782,36 @@ api/payments/
   checkout.ts / checkout-options.ts / order.ts / balance.ts / payout-account.ts / withdraw.ts / banks.ts
 ```
 
-Environment (replacing `PAYSTACK_*`):
+Environment (replacing the `PAYSTACK_*` block in `.env.example`; add these when implementation
+starts):
 
-| Variable | Meaning |
-| - | - |
-| `BACHS_SECRET_KEY` | `sk_sandbox_…` or `sk_live_…`; server only |
-| `BACHS_API_BASE` | `https://sandbox-api.bachs.io` or `https://api.bachs.io` |
-| `BACHS_MODE` | `sandbox` or `live` (must match key prefix) |
-| `BACHS_WEBHOOK_SECRET` | Signing secret for the Kith webhook endpoint (WHSEC-style), supports rotation |
-| `BACHS_CURRENCIES` | Allowed collection currencies (start `NGN,USD`) |
-| `BACHS_CHECKOUT_ORIGIN` | Optional, for overlay script/CSP per environment |
-| `PAYMENTS_PROVIDER` | `bachs` default; `paystack`/`stripe` only for in-flight drain |
+| Variable | Required | Meaning |
+| - | - | - |
+| `BACHS_API_KEY` | yes | `sk_sandbox_…` or `sk_live_…`. Server only — never exposed to the browser. |
+| `BACHS_API_BASE` | no | `https://sandbox-api.bachs.io` (default when the key starts `sk_sandbox_`) or `https://api.bachs.io` (when `sk_live_`). Must match the key or requests fail auth. |
+| `BACHS_WEBHOOK_SECRET` | yes | Signing secret of Kith's webhook endpoint (used for `X-Bachs-Signature-V2`); during rotation the old secret stays valid for 24 h. |
+| `BACHS_CURRENCIES` | no | Comma-separated collection currencies Kith offers; default `NGN,USD`. |
+| `BACHS_CHECKOUT_ORIGIN` | no | Browser Elements script/CSP host. Defaults from mode: `https://sandbox-checkout.bachs.io` (sandbox) or `https://checkout.bachs.io` (live). Returned to the checkout page as `checkoutOrigin` so the frontend needs no build-time Bachs env. |
+| `PAYMENT_PROVIDER` | no | `bachs` default; `paystack`/`stripe` only while in-flight orders drain. |
 
-No publishable key is needed for hosted, overlay or Elements (`client_secret`/`checkout_url` only).
+- Shared existing variables stay: `PLATFORM_FEE_BPS`, `PAYOUT_HOLD_DAYS`, `PAYOUTS_COMING_SOON`,
+  `APP_URL` (used to build `success_url`; must be a public origin — localhost is refused, use a
+  tunnel).
+- **No publishable key** and no `VITE_*` Bachs key: embedded Elements authenticates with the
+  per-session `client_secret` minted server-side, and the script origin is chosen per session from
+  the key mode.
+- There is no separate `BACHS_MODE` variable: the environment follows `BACHS_API_KEY`'s prefix
+  (`sk_sandbox_` / `sk_live_`) and `BACHS_API_BASE`.
+
+Frontend structure (new):
+
+```
+src/features/checkout/
+  BachsCheckout.tsx        # Kith-owned checkout page/panel: summary, email, method UI, pay button, states
+  useBachsCheckout.ts      # loads /v1/bachs.js for checkoutOrigin, initCheckout/confirm/events/cancel state machine
+  bachsAppearance.ts       # Kith design tokens -> Elements appearance (theme, variables, rules, fonts)
+  BankTransferPanel.tsx    # composable path only: renders instructions, "I have sent the money", "another bank"
+```
 
 Database additions (names illustrative, follow existing migration style):
 
@@ -655,29 +841,38 @@ providers share `fulfilOrder` and the ledger.
 | 4 | `fees.collector = platform` is irreversible per account | ₦50 payout fee bearer cannot be changed later | Decide D4 before creating any live connected account |
 | 5 | Refund/dispute comes out of platform balance; refund fails if balance is short | Treasury/negative platform balance risk | Keep a buffer; don't sweep platform balance; alert on low balance |
 | 6 | OPay and virtual-account deposits are not refundable via API | Buyer-protection/support policy | Either keep OPay off in v1 or document the policy |
-| 7 | `success_url` cannot be localhost (even sandbox) | Local dev returns break | Use a tunnel for local testing |
-| 8 | Checkout `reference` is unique per org forever | Reusing a Kith order id for a second session fails | Use order id for the first session; for retries after expiry use a new suffix or new order |
+| 7 | `success_url` cannot be localhost (even sandbox) and is still required for embedded sessions (OPay / some 3DS cards redirect to it) | Local dev returns and the hosted fallback break | Use a public tunnel even for embedded checkout testing; there is no localhost exception |
+| 8 | Checkout `reference` is unique per org forever (even after expiry) | Reusing a Kith order id or an expired session's reference on retry is rejected | Use `<orderId>-<attempt>` (attempt increments per session); store `provider_reference`; `metadata.orderId` is the canonical link |
 | 9 | Disputes/dispute fees are new (Paystack disputes were not implemented) | New ops workflow needed | Plan evidence upload + deadline tracking in Phase 2/3 |
 | 10 | Connected-account events need `event_source: "all"`/`connect` | Missing it means silence on seller accounts | Set explicitly on the webhook endpoint; test with a connected-account event |
 | 11 | Whether direct charges (`X-Account-Id`, seller is merchant of record) are ever needed | Current model is Kith merchant of record | Keep marketplace (D1); revisit only if Kith wants sellers as merchant of record |
 | 12 | Legal: holding creator funds on their connected balance before Kith's 7-day hold | Regulatory/accounting review | Review Option A (platform holds + delayed transfer) vs Option B (destination charge) before Phase 1 |
+| 13 | Bachs Elements is one-time payments only | No embedded recurring checkout; subscriptions cannot use the v1 checkout page | Keep NGN monthly memberships on Paystack (D6); when subscriptions move, start them from a **hosted checkout** (`checkout_url`) for the recurring product |
+| 14 | Elements script constraints: plain `<script>` (no `type="module"`), checkout host in `script-src` and `frame-src`, and `/bachs.js` (overlay) must not load alongside `/v1/bachs.js` | Checkout fails to mount or iframes are blocked if CSP/loading is wrong | Server returns `checkoutOrigin` per key mode; extend Kith CSP for that host; load only `/v1/bachs.js` on the checkout page |
+| 15 | Split card fields (`cardNumber`/`cardExpiry`/`cardCvc`) work for NGN cards only | USD card checkout breaks if built with split fields | v1 uses the drop-in Payment Element (handles NGN and USD); only use a `card` box if moving to composable Elements |
 
 ---
 
 ## 8. Suggested phases
 
-1. **Phase 0 — sandbox validation (no user impact).** Sandbox account, keys, webhook endpoint on a
-   tunnel, probe items in §7, especially subscription split behavior, corridor availability for
-   NGN/USD, connected-account creation with payout-only + `dashboard: none`, payout-destination link
-   flow, refund flow, payout fee behavior.
-2. **Phase 1 — one-time payments on Bachs in sandbox → live.** Bachs client + webhook receiver +
-   hosted checkout for `product`, `event_ticket`, `event_boost`, `product_boost`, one-time
+1. **Phase 0 — sandbox validation (no user impact).** Sandbox account, `BACHS_API_KEY`, webhook
+   endpoint on a tunnel, probe items in §7, especially subscription split behavior, corridor
+   availability for NGN/USD, connected-account creation with payout-only + `dashboard: none`,
+   payout-destination link flow, refund flow, payout fee behavior; and an embedded Elements spike:
+   `ui_mode: "embedded"` session, drop-in Payment Element with NGN card + bank transfer + OPay and
+   USD card, `success_url` through the tunnel for OPay/3DS return, CSP for the checkout host.
+2. **Phase 1 — one-time payments on Bachs in sandbox → live, embedded checkout.** Bachs client +
+   webhook receiver + Kith-owned checkout page with **embedded Bachs Elements** (v1: drop-in Payment
+   Element) for `product`, `event_ticket`, `event_boost`, `product_boost`, one-time
    `community_membership`; destination split; creator connected accounts + payout-destination links;
    payouts via `X-Account-Id`; refund clawback; ledger + reconciliation; provider feature flag
-   (`PAYMENT_PROVIDER=bachs`) with Paystack draining in-flight orders.
-3. **Phase 2 — parity + UX.** Overlay checkout, Studio payout UI polish, admin webhook/refund/dispute
-   queues, receipts with Bachs refs; decide and implement subscriptions path (USD cards via Bachs
-   products/subscriptions + customer portal, or keep Paystack for NGN monthly).
+   (`PAYMENT_PROVIDER=bachs`) with Paystack draining in-flight orders. Hosted checkout is wired only
+   for the subscription fallback, not as a one-time path.
+3. **Phase 2 — full custom UI + parity.** Composable Elements (Kith-owned method chooser, card box /
+   split NGN fields, verification box, bank-transfer and OPay screens) if the v1 drop-in widget does
+   not give Kith enough control; Studio payout UI polish; admin webhook/refund/dispute queues;
+   receipts with Bachs refs; decide and implement subscriptions path (USD cards via Bachs products /
+   hosted subscription checkout + customer portal, or keep Paystack for NGN monthly).
 4. **Phase 3 — optional growth.** Automatic payout schedules per creator, multi-seller carts
    (`POST /v1/transfers`), virtual accounts (buyer top-ups / creator NGN numbers), crypto/mobile
    money corridors, FX/conversion quotes, saved cards and off-session charges, disputes evidence
