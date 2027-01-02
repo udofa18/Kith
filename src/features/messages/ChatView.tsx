@@ -19,7 +19,7 @@ import VerifiedBadge from '../../components/VerifiedBadge';
 import ConfirmModal from '../../components/ConfirmModal';
 import {
   blockUser, deleteMessage, editMessage, fetchOlderMessages, followsEachOther, isTyping, markRead, presenceLabel,
-  respondToRequest, sendAttachment, sendGift, sendText, setPinned, signalTyping, stopTyping, subscribeLatestMessages,
+  respondToRequest, sendAttachment, sendText, setPinned, signalTyping, stopTyping, subscribeLatestMessages,
   toDate, toggleReaction, type Message, type Sender,
 } from './api';
 import { clock, dayLabel, nameOf, photoOf, sameDay } from './format';
@@ -29,7 +29,7 @@ import Composer from './Composer';
 const GROUP_GAP_MS = 5 * 60_000;
 
 /** The open conversation. `conv.status` is undefined-safe; a draft (no messages yet) has `exists: false`. */
-export default function ChatView({ me, conv, exists, onBack, onClosed, showDetails, onToggleDetails, onMessagesChange }: {
+export default function ChatView({ me, conv, exists, onBack, onClosed, showDetails, onToggleDetails, onOpenGift, onMessagesChange }: {
   me: Sender;
   conv: ConversationData;
   exists: boolean;
@@ -37,6 +37,8 @@ export default function ChatView({ me, conv, exists, onBack, onClosed, showDetai
   onClosed: () => void;
   showDetails: boolean;
   onToggleDetails: () => void;
+  /** Opens the right-hand gift sidebar. */
+  onOpenGift: () => void;
   /** Lets the details panel list shared photos and links. */
   onMessagesChange?: (messages: Message[]) => void;
 }) {
@@ -393,7 +395,7 @@ export default function ChatView({ me, conv, exists, onBack, onClosed, showDetai
             onSend={send}
             onSendFile={sendFile}
             onSaveEdit={text => editMessage(conv.id, editing!.id, text).then(() => setEditing(null)).catch(() => toast.error("Couldn't edit"))}
-            onGift={amount => sendGift(conv.id, me, otherId, amount)}
+            onOpenGift={onOpenGift}
             onTyping={() => exists && typingIndicators && signalTyping(conv.id, me.uid)}
           />
         </>

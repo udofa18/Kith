@@ -4,7 +4,10 @@ import { MessageCircle } from 'lucide-react';
 import { useCurrentUser } from '../../contexts/CurrentUserContext';
 import { getConversationId, type ConversationData } from '../../lib/messaging';
 import ChatDetailsSidebar from '../../components/ChatDetailsSidebar';
-import { getUser, subscribeConversations, type Message, type Sender } from './api';
+import ChatGiftSidebar from '../../components/ChatGiftSidebar';
+import { isPremiumUserActive } from '../../lib/liveRoomLimits';
+import { getUser, sendGift, subscribeConversations, type Message, type Sender } from './api';
+import type { GiftMessageSelection } from './giftMessage';
 import { nameOf, photoOf } from './format';
 import Inbox from './Inbox';
 import ChatView from './ChatView';
@@ -25,6 +28,7 @@ export default function MessagesPage() {
   const [draft, setDraft] = useState<ConversationData | null>(null);
   const [composing, setComposing] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
+  const [showGift, setShowGift] = useState(false);
   const [chatMessages, setChatMessages] = useState<Message[]>([]);
 
   const uid: string | undefined = user?.uid;
@@ -87,15 +91,18 @@ export default function MessagesPage() {
     return () => { cancelled = true; };
   }, [uid, openId, !!existing, loading]);
 
-  // Details panel defaults open on wide screens.
+  // Details panel defaults open on wide screens; switching chats closes the gift sidebar.
   useEffect(() => {
     setShowDetails(!!openId && window.matchMedia('(min-width: 1280px)').matches);
+    setShowGift(false);
   }, [openId]);
 
   if (!uid || !me) return null;
 
   const active = existing ?? draft;
   const otherId = active?.participants.find(p => p !== uid);
+  const recipientName = active ? nameOf(active.otherUser) : '';
+  const viewerPremium = isPremiumUserActive(user);
   const detailsProps = active && otherId ? {
     me: uid,
     userId: otherId,
@@ -103,7 +110,14 @@ export default function MessagesPage() {
     exists: !!existing,
     messages: chatMessages,
     onClose: () => setShowDetails(false),
-    onBlocked: () => { setShowDetails(false); setOpen(null, true); },
+    onBlocked: () => { setShowDetails(false); setShowGift(false); setOpen(null, true); },
+  } : null;
+  const giftProps = active && otherId ? {
+    meId: uid,
+    viewerIsPremium: viewerPremium,
+    onClose: () => setShowGift(false),
+    onGift: (selection: GiftMessageSelection) =>
+      sendGift(active.id, me, otherId, selection, { recipientName, isPremium: viewerPremium }),
   } : null;
 
   return (
@@ -132,10 +146,11 @@ export default function MessagesPage() {
             me={me}
             conv={active}
             exists={!!existing}
-            onBack={() => setOpen(null)}
-            onClosed={() => setOpen(null, true)}
+            onBack={() => { setShowGift(false); setOpen(null); }}
+            onClosed={() => { setShowGift(false); setOpen(null, true); }}
             showDetails={showDetails}
-            onToggleDetails={() => setShowDetails(v => !v)}
+            onToggleDetails={() => { setShowGift(false); setShowDetails(v => !v); }}
+            onOpenGift={() => { setShowDetails(false); setShowGift(true); }}
             onMessagesChange={setChatMessages}
           />
         ) : (
@@ -156,6 +171,23 @@ export default function MessagesPage() {
             <div className="absolute inset-0 bg-black/40" onClick={() => setShowDetails(false)} />
             <div className="relative w-full max-w-sm h-full shadow-2xl">
               <ChatDetailsSidebar {...detailsProps} className="h-full shadow-2xl" />
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* Gift sidebar (replaces Details while open) */}
+      {active && giftProps && showGift && (
+        <>
+          <ChatGiftSidebar
+            key={`gift-${active.id}`}
+            {...giftProps}
+            className="hidden xl:flex w-[360px] shrink-0 border-l border-black/10 dark:border-white/10"
+          />
+          <div className="xl:hidden fixed inset-0 z-50 flex justify-end">
+            <div className="absolute inset-0 bg-black/40" onClick={() => setShowGift(false)} />
+            <div className="relative w-full max-w-sm h-full shadow-2xl">
+              <ChatGiftSidebar {...giftProps} className="h-full shadow-2xl" />
             </div>
           </div>
         </>

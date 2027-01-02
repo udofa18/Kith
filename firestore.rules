@@ -964,6 +964,13 @@ service cloud.firestore {
       allow write: if isOwner(userId) || isAdmin();
     }
 
+    // Monthly AI post-draft trials. Written only by the server (Admin SDK); the
+    // owner may read their own counter so the composer can show what's left.
+    match /aiDraftUsage/{userId} {
+      allow read: if isOwner(userId);
+      allow write: if false;
+    }
+
     match /test/connection {
       allow read: if true;
     }

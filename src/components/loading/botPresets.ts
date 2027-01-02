@@ -74,6 +74,12 @@ export const LOADING_BOTS: Record<LoadingSegment, LoadingBotPreset> = {
   default: { type: 'blob', face: 'eyes', state: 'working', size: 48 },
 };
 
+/**
+ * Kith's drafting helper in the post composer. It is the same clover mascot
+ * shown on boot; only its state changes as the draft is written.
+ */
+export const AI_DRAFT_BOT: LoadingBotPreset = { ...LOADING_BOTS.boot, state: 'default', size: 48 };
+
 export interface LoadingBotCopy {
   /** Announced to assistive tech and optionally shown as a caption. */
   label: string;

@@ -7,13 +7,11 @@ import { requireVerifiedEmail } from '../auth/verification';
 import { MAX_ATTACHMENT_MB, type Message } from './api';
 import { fileSize } from './format';
 
-const GIFT_AMOUNTS = [10, 25, 50, 100];
-
 const isTouch = () => typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
 
 export default function Composer({
   placeholder, extras, replyTo, replyName, editing, onCancelReply, onCancelEdit,
-  onSend, onSendFile, onSaveEdit, onGift, onTyping, autoFocusKey,
+  onSend, onSendFile, onSaveEdit, onOpenGift, onTyping, autoFocusKey,
 }: {
   placeholder: string;
   /** Attachments, stickers and gifts (only once a chat is accepted). */
@@ -26,7 +24,8 @@ export default function Composer({
   onSend: (text: string) => Promise<unknown>;
   onSendFile: (file: File, caption: string, onProgress: (p: number) => void) => Promise<unknown>;
   onSaveEdit: (text: string) => Promise<unknown>;
-  onGift: (amount: number) => Promise<unknown>;
+  /** Opens the chat's right-hand gift sidebar. */
+  onOpenGift: () => void;
   onTyping: () => void;
   autoFocusKey: string;
 }) {
@@ -34,7 +33,7 @@ export default function Composer({
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
-  const [menu, setMenu] = useState<'none' | 'plus' | 'emoji' | 'sticker' | 'gift'>('none');
+  const [menu, setMenu] = useState<'none' | 'plus' | 'emoji' | 'sticker'>('none');
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -180,6 +179,17 @@ export default function Composer({
           >
             <Smile size={20} />
           </button>
+          {extras && !editing && (
+            <button
+              type="button"
+              onClick={() => { setMenu('none'); onOpenGift(); }}
+              aria-label="Gift XP"
+              title="Gift XP"
+              className="p-2.5 shrink-0 transition-colors text-black/45 dark:text-white/45 hover:text-amber-500 dark:hover:text-amber-400"
+            >
+              <Gift size={20} />
+            </button>
+          )}
         </div>
 
         <button
@@ -198,20 +208,6 @@ export default function Composer({
             <MenuItem icon={ImageIcon} label="Photo or video" onClick={() => { fileRef.current!.accept = 'image/*,video/*'; fileRef.current!.click(); }} />
             <MenuItem icon={Paperclip} label="File" onClick={() => { fileRef.current!.accept = ''; fileRef.current!.click(); }} />
             <MenuItem icon={Sticker} label="Animated sticker" onClick={() => setMenu('sticker')} />
-            <MenuItem icon={Gift} label="Gift XP" onClick={() => setMenu('gift')} />
-          </div>
-        )}
-
-        {menu === 'gift' && (
-          <div className="absolute bottom-full left-0 mb-2 z-40 w-60 p-3 rounded-2xl bg-background border border-black/10 dark:border-white/15 shadow-xl">
-            <p className="text-sm font-semibold mb-2">Gift XP</p>
-            <div className="grid grid-cols-4 gap-1.5">
-              {GIFT_AMOUNTS.map(a => (
-                <button key={a} onClick={() => { if (!requireVerifiedEmail('send gifts')) return; setMenu('none'); onGift(a).catch(() => toast.error("Couldn't send gift")); }} className="py-2 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 text-sm font-semibold hover:bg-amber-500/20">
-                  {a}
-                </button>
-              ))}
-            </div>
           </div>
         )}
 

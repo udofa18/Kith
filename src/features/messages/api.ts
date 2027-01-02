@@ -13,6 +13,14 @@ import { createNotification } from '../../lib/notifications';
 import { recordXpEvent } from '../../lib/xp';
 import { getConversationId, type ConversationData, type ConversationStatus } from '../../lib/messaging';
 import { canMessageTarget } from '../settings/preferences';
+import { sendLiveGift } from '../../lib/liveGifts';
+import {
+  giftConversationPreview,
+  giftMessageContent,
+  giftNotificationCopy,
+  type GiftMessageFields,
+  type GiftMessageSelection,
+} from './giftMessage';
 
 export interface Message {
   id: string;
@@ -22,6 +30,11 @@ export interface Message {
   createdAt: Date | null;
   type?: 'text' | 'gift' | 'attachment' | 'call_history';
   giftAmount?: number;
+  /** Collectible catalog slug for a collectible gift message. */
+  giftSlug?: string;
+  giftName?: string;
+  /** Emoji for a legacy emoji-charm gift message. */
+  giftEmoji?: string;
   attachmentUrl?: string;
   attachmentName?: string;
   attachmentType?: string;
@@ -258,31 +271,85 @@ export async function sendAttachment(opts: Omit<SendOptions, 'content' | 'previe
   });
 }
 
-/** Sends XP to the other person as a gift message. */
-export async function sendGift(convId: string, me: Sender, otherId: string, amount: number) {
+/**
+ * Sends a charm or collectible to the other person as a gift message.
+ *
+ * The XP moves through the same server-side `live_gift_xp` RPC as live rooms
+ * (debit sender, credit recipient, daily allowance, Premium gate), with
+ * `context: 'chat'` and no host cut. The chat message is then written to
+ * Firestore so both sides see the gift card. The old helper minted XP without
+ * debiting the sender, so it was replaced by the shared gifting path.
+ */
+export async function sendGift(
+  convId: string,
+  me: Sender,
+  otherId: string,
+  selection: GiftMessageSelection,
+  options: { recipientName?: string; isPremium?: boolean } = {},
+) {
+  await assertCanMessage(me.uid, otherId);
+
+  const result = await sendLiveGift({
+    senderId: me.uid,
+    recipientId: otherId,
+    amount: selection.amount,
+    giftSlug: selection.giftSlug,
+    senderName: me.name,
+    recipientName: options.recipientName || undefined,
+    isPremium: options.isPremium,
+    context: 'chat',
+  });
+
+  const gift: GiftMessageFields = {
+    amount: result.amount,
+    giftSlug: result.giftSlug,
+    giftName: result.giftName || selection.giftName,
+    giftEmoji: selection.giftEmoji,
+  };
+
   const batch = writeBatch(db);
-  batch.update(doc(db, 'users', otherId), { xp: increment(amount) });
   batch.set(doc(collection(db, 'conversations', convId, 'messages')), {
     senderId: me.uid,
     receiverId: otherId,
-    content: `sent you ${amount} XP`,
+    content: giftMessageContent(gift),
     type: 'gift',
-    giftAmount: amount,
+    giftAmount: result.amount,
+    ...(gift.giftSlug ? { giftSlug: gift.giftSlug } : {}),
+    ...(gift.giftName ? { giftName: gift.giftName } : {}),
+    ...(gift.giftEmoji ? { giftEmoji: gift.giftEmoji } : {}),
     createdAt: serverTimestamp(),
     conversationId: convId,
   });
   batch.update(doc(db, 'conversations', convId), {
-    lastMessage: `🎁 Sent ${amount} XP`,
+    lastMessage: giftConversationPreview(gift),
     lastMessageAt: serverTimestamp(),
     lastSenderId: me.uid,
     [`unreadCount.${otherId}`]: increment(1),
+    [`readAt.${me.uid}`]: serverTimestamp(),
   });
-  await batch.commit();
+  try {
+    await batch.commit();
+  } catch (error) {
+    console.error('Gift was sent but the chat message could not be saved:', error);
+    throw new Error('The gift was sent, but the chat message could not be saved.');
+  }
+
+  createNotification({
+    recipientId: otherId,
+    senderId: me.uid,
+    senderName: me.name,
+    senderPhoto: me.photo,
+    type: 'xp_gift',
+    content: giftNotificationCopy(gift, result.recipientNet),
+    relatedId: convId,
+  }).catch(() => undefined);
+
   await recordXpEvent(otherId, {
-    amount,
+    amount: result.recipientNet,
     kind: 'xp_gift_received',
     label: 'XP gift in a chat',
     detail: me.name ? `From ${me.name}` : undefined,
+    relatedId: convId,
   });
 }
 

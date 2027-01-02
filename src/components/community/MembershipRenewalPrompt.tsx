@@ -64,6 +64,12 @@ function copyFor(stage: Stage, communityName: string, expiresAt: string, nonRene
  * A reminder popup for an expiring or lapsed paid membership. It appears once per stage per billing
  * period; the notification centre keeps a permanent copy written by the nightly job.
  */
+interface ActivePrompt {
+  communityId: string;
+  expiresAt: string;
+  stage: Stage;
+}
+
 export default function MembershipRenewalPrompt({
   communityId,
   communityName,
@@ -76,11 +82,14 @@ export default function MembershipRenewalPrompt({
   onRenew: () => void;
 }) {
   const navigate = useNavigate();
-  const [stage, setStage] = useState<Stage | null>(null);
+  const [prompt, setPrompt] = useState<ActivePrompt | null>(null);
 
   useEffect(() => {
     const access = memberAccess(member);
-    if (access.state === 'staff' || !access.expiresAt) return;
+    if (access.state === 'staff' || !access.expiresAt) {
+      setPrompt(null);
+      return;
+    }
 
     const computed = stageFor(
       access.expiresAt,
@@ -89,34 +98,47 @@ export default function MembershipRenewalPrompt({
     );
     const serverStage = member?.renewalReminder?.stage as Stage | undefined;
     const resolved = computed ?? serverStage ?? null;
-    if (!resolved) return;
-    if (resolved === 'grace_end' && access.state !== 'expired') return;
+    if (!resolved || (resolved === 'grace_end' && access.state !== 'expired')) {
+      setPrompt(null);
+      return;
+    }
 
     // Once per stage per paid period. A renewal moves `expiresAt`, which opens a new cycle.
     const key = `${STORAGE_PREFIX}${communityId}.${access.expiresAt.slice(0, 10)}.${resolved}`;
     try {
-      if (localStorage.getItem(key)) return;
+      if (localStorage.getItem(key)) {
+        setPrompt(null);
+        return;
+      }
     } catch {
       // Storage can be unavailable in private modes; still show the reminder.
     }
-    setStage(resolved);
+    setPrompt({ communityId, expiresAt: access.expiresAt, stage: resolved });
   }, [member, communityId]);
 
+  const access = memberAccess(member);
+  // Only render a reminder that belongs to the community and period currently on screen.
+  // Without this, switching communities keeps the previous community's popup open but fills
+  // it with the newly opened community's name and member data.
+  const active =
+    prompt && prompt.communityId === communityId && prompt.expiresAt === access.expiresAt
+      ? prompt
+      : null;
+
   const dismiss = () => {
-    if (stage) {
-      const access = memberAccess(member);
-      const key = `${STORAGE_PREFIX}${communityId}.${access.expiresAt?.slice(0, 10) ?? 'unknown'}.${stage}`;
+    if (active) {
+      const key = `${STORAGE_PREFIX}${active.communityId}.${active.expiresAt.slice(0, 10)}.${active.stage}`;
       try {
         localStorage.setItem(key, '1');
       } catch {
         /* ignore */
       }
     }
-    setStage(null);
+    setPrompt(null);
   };
 
-  if (!stage) return null;
-  const access = memberAccess(member);
+  if (!active) return null;
+  const stage = active.stage;
   const copy = copyFor(stage, communityName, access.expiresAt ?? new Date().toISOString(), access.state === 'non-renewing');
   const warning = copy.tone === 'warning';
 

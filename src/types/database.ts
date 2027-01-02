@@ -455,6 +455,7 @@ export interface Database {
           p_sender_name?: string | null;
           p_recipient_name?: string | null;
           p_event_id?: string | null;
+          p_context?: string | null;
         };
         Returns: Json;
       };

@@ -131,7 +131,7 @@ export default function SocialFeed() {
           ) : view === 'notifications' ? (
             <NotificationsView />
           ) : view === 'community' && communityId ? (
-            <CommunityView communityId={communityId} />
+            <CommunityView key={communityId} communityId={communityId} />
           ) : (
             <FeedPage />
           )}

@@ -3,6 +3,7 @@ import { Download, FileText, Gift, Pencil, Phone, PhoneMissed, Reply, Smile, Tra
 import AnimatedEmojiRenderer, { isSoloEmoji } from '../../components/AnimatedEmojiRenderer';
 import SafeAnimatedEmoji from '../../components/SafeAnimatedEmoji';
 import LinkPreview, { firstUrl } from '../../components/post/LinkPreview';
+import { collectibleBySlug } from '../../lib/giftCatalog';
 import type { Message } from './api';
 import { clock, fileSize } from './format';
 
@@ -154,11 +155,70 @@ function Content({ msg, isMe, solo, caption, isImage, isVideo, onOpenImage }: {
   if (solo?.type === 'standard') return <div className="text-5xl leading-none py-1">{solo.value}</div>;
 
   if (msg.type === 'gift') {
+    const amount = msg.giftAmount ?? 0;
+    const amountLabel = isMe
+      ? `You sent ${amount.toLocaleString()} XP`
+      : `${amount.toLocaleString()} XP for you`;
+    const collectible = msg.giftSlug ? collectibleBySlug(msg.giftSlug) : null;
+
+    if (collectible) {
+      const legendary = collectible.collection === 'legends';
+      return (
+        <div
+          className={`flex items-center gap-3 px-3.5 py-3 rounded-2xl border ${
+            legendary
+              ? 'border-amber-400/50 bg-gradient-to-br from-amber-500/15 via-yellow-500/5 to-transparent'
+              : 'border-amber-500/25 bg-amber-500/[0.07]'
+          }`}
+        >
+          <img
+            src={collectible.still}
+            alt=""
+            draggable={false}
+            className="h-16 w-16 shrink-0 object-contain drop-shadow-[0_6px_14px_rgba(0,0,0,0.25)]"
+          />
+          <span className="min-w-0">
+            <span className="flex items-center gap-1.5">
+              <span className="truncate text-sm font-semibold text-amber-700 dark:text-amber-300">
+                {collectible.name}
+              </span>
+              {legendary && (
+                <span className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                  Legend
+                </span>
+              )}
+            </span>
+            <span className="mt-0.5 block text-xs text-black/55 dark:text-white/55">{amountLabel}</span>
+            <span className="block text-[11px] text-black/40 dark:text-white/40">
+              Kith {legendary ? 'Legend' : 'Heirloom'}
+            </span>
+          </span>
+        </div>
+      );
+    }
+
+    const giftLabel = msg.giftName?.trim() || null;
+    if (msg.giftEmoji || giftLabel) {
+      return (
+        <div className="flex items-center gap-3 px-4 py-3 rounded-2xl border border-amber-500/30 bg-amber-500/10">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-500/20 text-xl text-amber-500">
+            {msg.giftEmoji || <Gift size={20} />}
+          </span>
+          <span className="min-w-0">
+            <span className="block truncate text-sm font-semibold text-amber-600 dark:text-amber-400">
+              {giftLabel || 'Gift'}
+            </span>
+            <span className="block text-xs text-black/50 dark:text-white/50">{amountLabel}</span>
+          </span>
+        </div>
+      );
+    }
+
     return (
       <div className="flex items-center gap-3 px-4 py-3 rounded-2xl border border-amber-500/30 bg-amber-500/10">
         <span className="w-10 h-10 rounded-full bg-amber-500/20 text-amber-500 flex items-center justify-center"><Gift size={20} /></span>
         <span>
-          <span className="block text-sm font-semibold text-amber-600 dark:text-amber-400">{isMe ? `You sent ${msg.giftAmount} XP` : `${msg.giftAmount} XP for you`}</span>
+          <span className="block text-sm font-semibold text-amber-600 dark:text-amber-400">{amountLabel}</span>
           <span className="block text-xs text-black/50 dark:text-white/50">Gift</span>
         </span>
       </div>

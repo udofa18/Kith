@@ -22,6 +22,9 @@ import { validateFeedImageBatch, validateFeedImageDimensions } from '../lib/medi
 import { usePostQueue } from '../features/compose/PostQueueContext';
 import PostQueueStrip from '../features/compose/PostQueueStrip';
 import type { DraftMedia, PostDraft, PostKind } from '../features/compose/types';
+import AiDraftBar from '../features/ai-draft/AiDraftBar';
+import type { ComposerTextSnapshot } from '../features/ai-draft/useAiDraft';
+import { isPremiumUserActive } from '../lib/liveRoomLimits';
 
 export type { PostKind } from '../features/compose/types';
 
@@ -90,6 +93,22 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
   const editorRootRef = useRef<HTMLDivElement>(null);
   const [quotedPost, setQuotedPost] = useState<any>(null);
   const [loadingQuoted, setLoadingQuoted] = useState(false);
+  /** Bumped after publishing so the AI drafting helper returns to its starting state. */
+  const [aiDraftResetToken, setAiDraftResetToken] = useState(0);
+  const aiDraftEnabled = !communityId && !channelId && !quotedPostId;
+  const aiDraftUnlimited = isPremiumUserActive(currentUserProfile);
+
+  const applyAiDraftText = (text: string) => {
+    setContent(text);
+    setPlainContent(text);
+    setCharCount(text.length);
+  };
+  const getAiDraftSnapshot = (): ComposerTextSnapshot => ({ content, plainContent, charCount });
+  const restoreAiDraftSnapshot = (snapshot: ComposerTextSnapshot) => {
+    setContent(snapshot.content);
+    setPlainContent(snapshot.plainContent);
+    setCharCount(snapshot.charCount);
+  };
 
   useEffect(() => {
     if (quotedPostId) {
@@ -319,6 +338,7 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
     setOpenPostMenu(null);
     setTaggedUsers([]);
     setMention(null);
+    setAiDraftResetToken((token) => token + 1);
     restoredDraftRef.current = null;
     if (onPostCreated) onPostCreated();
   };
@@ -585,6 +605,22 @@ export default function PostEditor({ onPostCreated, communityId, channelId, quot
               </div>
             )}
           </div>
+
+          {aiDraftEnabled && (
+            <AiDraftBar
+              uid={auth.currentUser?.uid ?? null}
+              isPremium={aiDraftUnlimited}
+              kind={activeKind.id}
+              currentText={content}
+              applyText={applyAiDraftText}
+              getSnapshot={getAiDraftSnapshot}
+              restoreSnapshot={restoreAiDraftSnapshot}
+              onKindChange={(nextKind) => {
+                if (canChooseKind) setKind(nextKind);
+              }}
+              resetToken={aiDraftResetToken}
+            />
+          )}
 
           {/* Media Previews */}
           {mediaFiles.length > 0 && (

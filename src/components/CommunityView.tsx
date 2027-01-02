@@ -800,6 +800,10 @@ export default function CommunityView({ communityId }: { communityId: string }) 
   }
 
   const activeChannel = channels.find(c => c.id === activeChannelId);
+  const hasBackdrop = !!community.backdrop?.trim() && !community.backdrop.includes('picsum.photos');
+  const hue = communityHue(community.id || community.name || 'x');
+  // Only paying members with a billing period have an end date; staff bypass billing.
+  const membershipEndsAt = access.expiresAt && access.state !== 'staff' ? access.expiresAt : null;
   return (
     <div className="h-full flex flex-col">
       <CreateChannelModal 
@@ -841,29 +845,52 @@ export default function CommunityView({ communityId }: { communityId: string }) 
         <div className={`${mobilePane === 'nav' ? 'flex' : 'hidden'} md:flex w-full md:w-64 shrink-0 flex-col border-r border-foreground/10 bg-foreground/[0.03]`}>
           {/* Community Header in Sidebar */}
           <div className="relative">
-            <div 
-              onClick={() => isMember && setShowCommunityMenu(!showCommunityMenu)}
-              className="p-4 border-b border-foreground/10 flex items-center justify-between group cursor-pointer hover:bg-foreground/5 transition-all"
+            <div
+              className="relative overflow-hidden border-b border-foreground/10"
+              style={hasBackdrop ? undefined : { background: `linear-gradient(135deg, hsl(${hue} 70% 62%), hsl(${(hue + 45) % 360} 65% 48%))` }}
             >
-              <div className="flex items-center gap-3 min-w-0">
-                <CommunityIcon community={community} size={36} />
-                <div className="min-w-0">
-                  <h2 className="font-bold text-sm truncate">{community.name}</h2>
-                  <p className="text-xs text-foreground/50 truncate">{memberTotal} {memberTotal === 1 ? 'member' : 'members'}{onlineCount > 0 && ` · ${onlineCount} online`}</p>
-                </div>
-              </div>
-              {isMember && access.canUseChannels ? (
-                <MoreVertical size={16} className="text-foreground/40 group-hover:text-foreground transition-all" />
-              ) : (
-                auth.currentUser && (
-                  <button
-                    onClick={e => { e.stopPropagation(); isMember ? setShowDetailsModal(true) : handleJoinLeave(); }}
-                    className="shrink-0 px-3 py-1.5 bg-primary text-white rounded-full text-xs font-semibold hover:bg-primary/90 transition-colors"
-                  >
-                    {isMember ? 'Renew' : 'Join'}
-                  </button>
-                )
+              {/* Cover image with a dark shade so the overlaid details stay readable */}
+              {hasBackdrop && (
+                <img src={community.backdrop} alt="" referrerPolicy="no-referrer" className="absolute inset-0 h-full w-full object-cover" />
               )}
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/55 to-black/35" />
+
+              <div
+                onClick={() => isMember && setShowCommunityMenu(!showCommunityMenu)}
+                className="relative z-10 min-h-[112px] p-4 flex items-end justify-between gap-2 group cursor-pointer hover:bg-white/5 transition-all"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <CommunityIcon community={community} size={36} className="ring-2 ring-white/25 shadow-lg" />
+                  <div className="min-w-0">
+                    <h2 className="font-bold text-sm truncate text-white drop-shadow">{community.name}</h2>
+                    <p className="text-xs text-white/75 truncate drop-shadow">{memberTotal} {memberTotal === 1 ? 'member' : 'members'}{onlineCount > 0 && ` · ${onlineCount} online`}</p>
+                    {membershipEndsAt && (() => {
+                      const ended = access.state === 'grace' || access.state === 'expired';
+                      const date = formatDate(membershipEndsAt, 'MMM d, yyyy');
+                      return (
+                        <p
+                          className={`text-[11px] truncate drop-shadow ${ended ? 'text-amber-300' : 'text-white/75'}`}
+                          title={`Membership ${ended ? 'ended' : 'ends'} ${date}`}
+                        >
+                          {ended ? 'Ended' : 'Ends'} {date}
+                        </p>
+                      );
+                    })()}
+                  </div>
+                </div>
+                {isMember && access.canUseChannels ? (
+                  <MoreVertical size={16} className="shrink-0 text-white/70 group-hover:text-white transition-all drop-shadow" />
+                ) : (
+                  auth.currentUser && (
+                    <button
+                      onClick={e => { e.stopPropagation(); isMember ? setShowDetailsModal(true) : handleJoinLeave(); }}
+                      className="shrink-0 px-3 py-1.5 bg-primary text-white rounded-full text-xs font-semibold hover:bg-primary/90 transition-colors shadow-lg"
+                    >
+                      {isMember ? 'Renew' : 'Join'}
+                    </button>
+                  )
+                )}
+              </div>
             </div>
 
             <AnimatePresence>

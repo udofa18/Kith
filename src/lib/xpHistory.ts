@@ -30,8 +30,26 @@ export interface RawXpTransaction {
   receiverId: string;
   amount: number;
   kind?: string | null;
+  /** Where the gift was sent: 'live' | 'chat' | 'post'. Older rows omit it. */
+  context?: string | null;
   eventId?: string | null;
   timestamp?: unknown;
+}
+
+type GiftContextKey = 'live' | 'chat' | 'post';
+
+const GIFT_CONTEXT_DETAIL: Record<GiftContextKey, { sent: string; received: string }> = {
+  live: { sent: 'Sent in a live room', received: 'From a live room' },
+  chat: { sent: 'Sent in a chat', received: 'From a chat' },
+  post: { sent: 'Sent on a post', received: 'From a post' },
+};
+
+function giftContextOf(row: RawXpTransaction): GiftContextKey | null {
+  if (row.context === 'live' || row.context === 'chat' || row.context === 'post') return row.context;
+  // Rows written before context existed were live-room gifts when they carried
+  // a live gift kind; anything else was a direct/post XP gift.
+  if (row.kind === 'live_gift' || row.kind === 'live_gift_host_bonus') return 'live';
+  return null;
 }
 
 const KIND_LABELS: Record<string, string> = {
@@ -104,11 +122,14 @@ export function normalizeXpHistory(
     const createdAt = firestoreTimestampToIso(row.timestamp);
     const isLiveHostBonus = row.kind === 'live_gift_host_bonus';
     const isLiveGift = row.kind === 'live_gift';
+    const context = giftContextOf(row);
+    const contextDetail = context ? GIFT_CONTEXT_DETAIL[context] : null;
 
     if (row.receiverId === uid && row.senderId !== uid) {
+      const liveRoomGift = isLiveGift && context === 'live';
       const kind = isLiveHostBonus
         ? 'live_gift_host_bonus'
-        : isLiveGift
+        : liveRoomGift
           ? 'live_gift_received'
           : 'xp_gift_received';
       entries.push({
@@ -116,7 +137,10 @@ export function normalizeXpHistory(
         amount: magnitude,
         kind,
         label: xpKindLabel(kind),
-        detail: isLiveGift || isLiveHostBonus ? 'From a live room' : 'From another member',
+        detail:
+          isLiveGift || isLiveHostBonus
+            ? (contextDetail?.received ?? 'From another member')
+            : 'From another member',
         relatedId: row.eventId ?? null,
         createdAt,
         source: 'gift',
@@ -149,12 +173,17 @@ export function normalizeXpHistory(
       const bonus = hostBonusByKey.get(key);
       const bonusAmount = bonus ? Math.abs(Number(bonus.amount)) : 0;
       const total = magnitude + bonusAmount;
+      const liveRoom = context === 'live';
+      const kind = liveRoom ? 'live_gift_sent' : 'xp_gift_sent';
       entries.push({
         id: `gift-${row.id}`,
         amount: -total,
-        kind: 'live_gift_sent',
-        label: xpKindLabel('live_gift_sent'),
-        detail: bonusAmount > 0 ? `Sent in a live room · includes ${bonusAmount} XP host share` : 'Sent in a live room',
+        kind,
+        label: xpKindLabel(kind),
+        detail:
+          bonusAmount > 0
+            ? `Sent in a live room · includes ${bonusAmount} XP host share`
+            : (contextDetail?.sent ?? 'Sent to another member'),
         relatedId: row.eventId ?? null,
         createdAt,
         source: 'gift',
@@ -217,6 +246,7 @@ export async function fetchXpHistory(
       receiverId: String(data.receiverId ?? ''),
       amount: Number(data.amount ?? 0),
       kind: typeof data.kind === 'string' ? data.kind : null,
+      context: typeof data.context === 'string' ? data.context : null,
       eventId: typeof data.eventId === 'string' ? data.eventId : null,
       timestamp: data.timestamp,
     });

@@ -12,17 +12,21 @@ import {
 } from './giftCatalog';
 
 /**
- * Live-room gifting.
+ * XP/collectible gifting across live rooms, direct chats and posts.
  *
  * A gift is a single debit for the sender: the recipient receives most of it
- * and, when the recipient is not the host, the host earns a 10% cut of the same
- * amount. The split lives in `live_gift_xp` on Supabase so it posts atomically;
- * the Firestore path mirrors it for legacy emoji charms.
+ * and, in a live room when the recipient is not the host, the host earns a 10%
+ * cut of the same amount. The split lives in `live_gift_xp` on Supabase so it
+ * posts atomically; the Firestore path mirrors it for legacy emoji charms.
  *
  * Collectible gifts (Kith Heirlooms + Kith Legends) are sent through the
  * Supabase RPC only: it reads the price from `gift_catalog`, enforces the
- * Premium gate, the daily allowance and records a `gift_sends` row.
+ * Premium gate, the daily allowance and records a `gift_sends` row with the
+ * gifting context.
  */
+
+/** Where a gift was sent. Host share applies only to live rooms. */
+export type GiftContext = 'live' | 'chat' | 'post';
 
 /** Legacy emoji charms (the "Charms" tab) cap at 20 XP. */
 export const MAX_GIFT_XP = CHARM_MAX_XP;
@@ -48,7 +52,14 @@ export const LIVE_GIFTS: LiveGift[] = [
 ];
 
 /** The host's cut of a gift, or 0 when there is no separate host to pay. */
-export function hostShareFor(amount: number, hostId?: string | null, senderId?: string, recipientId?: string) {
+export function hostShareFor(
+  amount: number,
+  hostId?: string | null,
+  senderId?: string,
+  recipientId?: string,
+  context: GiftContext = 'live',
+) {
+  if (context !== 'live') return 0;
   if (!hostId || hostId === senderId || hostId === recipientId) return 0;
   if (amount < MIN_HOST_SHARE_XP) return 0;
   return Math.max(1, Math.floor(amount * HOST_SHARE_RATE));
@@ -64,6 +75,8 @@ export interface SendLiveGiftInput {
   giftSlug?: string;
   senderName?: string;
   recipientName?: string;
+  /** Where the gift is sent; defaults to a live room. */
+  context?: GiftContext;
   /** Used only for an early client-side Premium check; the server is authoritative. */
   isPremium?: boolean;
 }
@@ -77,6 +90,7 @@ export interface SendLiveGiftResult {
   giftName?: string;
   /** Server-reported allowance left after this gift, when available. */
   dailyRemaining?: number;
+  context?: GiftContext;
 }
 
 /** Broadcast payload shared by the sender and everyone receiving the gift. */
@@ -154,10 +168,11 @@ async function giftViaFirestore(input: SendLiveGiftInput, amount: number): Promi
 
     // Only pay the host when their profile actually exists; otherwise the whole
     // gift goes to the recipient instead of vanishing into a missing document.
+    const context = input.context ?? 'live';
     const hostMissing = !!input.hostId && input.hostId !== input.recipientId && !hostSnap?.exists();
     const hostShare = hostMissing
       ? 0
-      : hostShareFor(amount, input.hostId, input.senderId, input.recipientId);
+      : hostShareFor(amount, input.hostId, input.senderId, input.recipientId, context);
     const recipientNet = amount - hostShare;
     const remainingAfter = dailyRemaining - amount;
 
@@ -182,6 +197,7 @@ async function giftViaFirestore(input: SendLiveGiftInput, amount: number): Promi
         receiverId: input.hostId,
         amount: hostShare,
         kind: 'live_gift_host_bonus',
+        context,
         eventId: input.eventId || null,
         timestamp,
       });
@@ -192,11 +208,12 @@ async function giftViaFirestore(input: SendLiveGiftInput, amount: number): Promi
       receiverId: input.recipientId,
       amount: recipientNet,
       kind: 'live_gift',
+      context,
       eventId: input.eventId || null,
       timestamp,
     });
 
-    return { amount, recipientNet, hostShare, dailyRemaining: remainingAfter };
+    return { amount, recipientNet, hostShare, dailyRemaining: remainingAfter, context };
   });
 }
 
@@ -213,8 +230,12 @@ async function giftViaSupabase(
   collectible: CollectibleGift | null,
 ): Promise<SendLiveGiftResult> {
   const supabase = getSupabase();
+  const context = input.context ?? 'live';
 
-  const { data, error } = await supabase.rpc('live_gift_xp', {
+  // `p_context` only exists after the Phase 2 migration. Omitting it for live
+  // gifts keeps a Phase 1 deployment working for live rooms, while chat/post
+  // calls require the context-aware function (and fail closed for collectibles).
+  const rpcArgs: Record<string, unknown> = {
     p_receiver_id: input.recipientId,
     p_amount: amount,
     p_host_id: input.hostId ?? undefined,
@@ -222,7 +243,10 @@ async function giftViaSupabase(
     p_sender_name: input.senderName ?? undefined,
     p_recipient_name: input.recipientName ?? undefined,
     p_event_id: input.eventId ?? undefined,
-  });
+  };
+  if (context !== 'live') rpcArgs.p_context = context;
+
+  const { data, error } = await supabase.rpc('live_gift_xp', rpcArgs as never);
 
   if (!error) {
     const result = (data || {}) as {
@@ -243,6 +267,7 @@ async function giftViaSupabase(
       giftName: result.giftName ?? collectible?.name,
       dailyRemaining:
         typeof result.dailyRemaining === 'number' ? result.dailyRemaining : undefined,
+      context,
     };
   }
 
@@ -254,7 +279,7 @@ async function giftViaSupabase(
     throw new Error('Collectible gifting is not available yet. Please try again shortly.');
   }
 
-  const hostShare = hostShareFor(amount, input.hostId, input.senderId, input.recipientId);
+  const hostShare = hostShareFor(amount, input.hostId, input.senderId, input.recipientId, context);
   const recipientNet = amount - hostShare;
 
   const primary = await supabase.rpc('gift_xp', {
@@ -272,11 +297,11 @@ async function giftViaSupabase(
       // The gift itself landed; do not fail the sender because the host bonus
       // could not post.
       console.warn('Live gift host bonus failed', bonus.error.message);
-      return { amount, recipientNet, hostShare: 0 };
+      return { amount, recipientNet, hostShare: 0, context };
     }
   }
 
-  return { amount, recipientNet, hostShare };
+  return { amount, recipientNet, hostShare, context };
 }
 
 export async function sendLiveGift(input: SendLiveGiftInput): Promise<SendLiveGiftResult> {

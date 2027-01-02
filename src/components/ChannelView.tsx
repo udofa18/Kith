@@ -1288,6 +1288,9 @@ export default function ChannelView({
             <ActionIcon label="More reactions" onClick={() => { setActiveMessageMenu(null); setShowReactionMenu(showReactionMenu === msg.id ? null : msg.id); }}><Smile size={16} /></ActionIcon>
             <ActionIcon label="Reply" onClick={() => startReply(msg)}><Reply size={16} /></ActionIcon>
             {(canThread || msg.replyCount > 0) && <ActionIcon label={msg.replyCount > 0 ? 'View thread' : 'Reply in thread'} onClick={() => openThread(msg.id)}><MessageSquare size={16} /></ActionIcon>}
+            {!isAuthor && !msg.isBot && (
+              <ActionIcon label="Gift XP" onClick={() => { setGiftTarget({ id: msg.authorUid, name: authorName }); setShowGiftModal(true); setActiveMessageMenu(null); setShowReactionMenu(null); }}><Gift size={16} /></ActionIcon>
+            )}
             <ActionIcon label="More" onClick={() => { setShowReactionMenu(null); setActiveMessageMenu(activeMessageMenu === msg.id ? null : msg.id); }}><MoreHorizontal size={16} /></ActionIcon>
           </div>
         )}

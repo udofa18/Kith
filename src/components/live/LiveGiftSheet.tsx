@@ -522,12 +522,6 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
                       <span className="text-white/45">{selected.name} receives</span>
                       <span className="font-bold text-emerald-300">{recipientNet.toLocaleString()} XP</span>
                     </div>
-                    {hostShare > 0 && (
-                      <div className="mt-1 flex items-center justify-between text-[11px]">
-                        <span className="text-white/45">Host earns (10%)</span>
-                        <span className="font-bold text-amber-300">+{hostShare.toLocaleString()} XP</span>
-                      </div>
-                    )}
                   </div>
                 </div>
               )}
