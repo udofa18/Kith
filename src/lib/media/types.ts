@@ -67,6 +67,10 @@ export type FeedImageLike = Pick<FeedPostImage, 'url'> &
 export interface FeedPostVideo {
   type: 'video';
   url: string;
+  /** Persisted at upload so the feed can size the player before metadata arrives. */
+  width?: number;
+  height?: number;
+  aspectRatio?: number;
 }
 
 export type FeedPostMedia = FeedPostImage | FeedPostVideo;

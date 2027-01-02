@@ -43,6 +43,9 @@ export interface UploadedImageMedia {
 export interface UploadedVideoMedia {
   kind: 'video';
   url: string;
+  /** Missing when the browser could not read the file's metadata. */
+  width?: number;
+  height?: number;
 }
 
 export type UploadedDraftMedia = UploadedImageMedia | UploadedVideoMedia;

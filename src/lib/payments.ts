@@ -5,7 +5,7 @@ export interface Bank {
   code: string;
 }
 
-export type PaymentProviderId = 'stripe' | 'paystack';
+export type PaymentProviderId = 'stripe' | 'paystack' | 'bachs';
 export type CheckoutCurrency = 'NGN' | 'USD';
 
 export interface CheckoutProvider {
@@ -58,6 +58,28 @@ export interface CheckoutResult {
   provider?: PaymentProviderId;
   currency?: CheckoutCurrency;
   amountMinor?: number;
+  /** Embedded Bachs checkout (Elements) fields. `clientSecret` is only used in memory. */
+  checkoutId?: string;
+  clientSecret?: string;
+  checkoutOrigin?: string;
+  expiresAt?: string | null;
+  returnPath?: string;
+  /** Send Love guest receipt key (also lets the checkout page resume a guest session). */
+  loveToken?: string;
+}
+
+/**
+ * Where the browser should go after `startCheckout`/`beginCheckout`:
+ * - hosted providers (Paystack / Stripe) return their `authorizationUrl`;
+ * - embedded Bachs returns Kith's own `/checkout/:orderId` page (never a provider URL).
+ */
+export function checkoutUrlFor(result: CheckoutResult): string | null {
+  if (result.authorizationUrl) return result.authorizationUrl;
+  if (result.provider === 'bachs' || result.checkoutId) {
+    const query = result.loveToken ? `?token=${encodeURIComponent(result.loveToken)}` : '';
+    return `/checkout/${encodeURIComponent(result.orderId)}${query}`;
+  }
+  return null;
 }
 
 export interface OrderStatus {
@@ -99,10 +121,13 @@ export async function listBanks(): Promise<Bank[]> {
 
 export interface PayoutAccount {
   bankCode: string | null;
+  bankName?: string | null;
   accountName: string | null;
   accountLast4: string | null;
   provider?: string;
   payoutsEnabled?: boolean;
+  payoutDestinationId?: string | null;
+  payoutsStatus?: string | null;
   ready?: boolean;
 }
 
@@ -114,7 +139,14 @@ export async function savePayoutAccount(bankCode: string, accountNumber: string)
   return data.payoutAccount;
 }
 
-export type CheckoutKind = 'product' | 'event_ticket' | 'event_boost' | 'product_boost' | 'community_membership' | 'platform_subscription';
+export type CheckoutKind =
+  | 'product'
+  | 'event_ticket'
+  | 'event_boost'
+  | 'product_boost'
+  | 'community_membership'
+  | 'platform_subscription'
+  | 'love_contribution';
 
 /**
  * The server prices the target itself. The browser only sends what is being bought (and a boost
@@ -172,15 +204,21 @@ export async function beginCheckout(
 
 export interface ConnectStatus {
   connected: boolean;
+  provider?: string;
   country?: string;
   chargesEnabled?: boolean;
   payoutsEnabled?: boolean;
   transfersEnabled?: boolean;
   detailsSubmitted?: boolean;
   requirementsStatus?: 'currently_due' | 'eventually_due' | 'past_due' | null;
+  payoutsStatus?: string | null;
+  payoutsStatusReason?: string | null;
+  requirementsOutstanding?: unknown;
+  destinationId?: string | null;
+  ready?: boolean;
 }
 
-/** Starts (or resumes) Stripe Connect onboarding and returns the hosted Stripe URL to visit. */
+/** Starts (or resumes) Bachs payout onboarding and returns the hosted URL to visit. */
 export async function startConnectOnboarding(country: string): Promise<string> {
   const data = await request<{ url: string }>('/api/payments/connect-onboard', { method: 'POST', body: { country } });
   return data.url;
@@ -193,6 +231,7 @@ export function getConnectStatus(): Promise<ConnectStatus> {
 export interface CreatorPayout {
   id: string;
   amount_cents: number;
+  fee_cents?: number | null;
   currency: string;
   status: 'pending' | 'paid' | 'failed';
   failure_reason: string | null;
@@ -238,9 +277,13 @@ export interface CurrencyBalance {
 export interface PayoutAccountInfo {
   provider: string;
   bankCode: string | null;
+  bankName?: string | null;
   accountName: string | null;
   accountLast4: string | null;
   payoutsEnabled: boolean;
+  payoutsStatus?: string | null;
+  payoutsStatusReason?: string | null;
+  payoutDestinationId?: string | null;
   ready: boolean;
 }
 
@@ -259,6 +302,8 @@ export interface BalanceResponse {
   payoutsComingSoon?: boolean;
   holdDays: number;
   minWithdrawalCents: number;
+  /** Bachs payout fee (minor units) deducted from the requested amount for the headline currency. */
+  payoutFeeCents?: number;
   payoutAccount?: PayoutAccountInfo | null;
   payouts: CreatorPayout[];
   earnings: CreatorEarning[];
@@ -273,12 +318,13 @@ export async function getCreatorBalance(): Promise<BalanceResponse> {
   return data;
 }
 
-/** Moves money from the Kith balance to the creator's Paystack bank account. */
+/** Moves money from the Kith balance to the creator's verified Bachs payout destination. */
 export function requestWithdrawal(amountCents: number, currency: CheckoutCurrency = 'NGN'): Promise<{
   payoutId: string;
   status: string;
   amountCents: number;
   currency: string;
+  feeCents?: number;
   message?: string;
 }> {
   return request<{
@@ -286,6 +332,7 @@ export function requestWithdrawal(amountCents: number, currency: CheckoutCurrenc
     status: string;
     amountCents: number;
     currency: string;
+    feeCents?: number;
     message?: string;
   }>('/api/payments/withdraw', { method: 'POST', body: { amountCents, currency } });
 }
@@ -328,6 +375,47 @@ export function requestRefund(input: {
 
 export function getOrderStatus(orderId: string): Promise<OrderStatus> {
   return request<OrderStatus>(`/api/payments/order?id=${encodeURIComponent(orderId)}`);
+}
+
+/** Server-owned view of an embedded Bachs checkout attempt. The client secret never appears in a URL. */
+export interface EmbeddedCheckoutSession {
+  orderId: string;
+  kind: CheckoutKind;
+  title: string;
+  status: OrderStatus['status'];
+  paidAt: string | null;
+  provider?: PaymentProviderId;
+  currency?: CheckoutCurrency;
+  amountMinor?: number;
+  returnPath: string;
+  checkoutId?: string;
+  checkoutOrigin?: string;
+  clientSecret?: string;
+  sessionStatus?: string | null;
+  expiresAt?: string | null;
+  reference?: string;
+}
+
+export function getCheckoutSession(input: {
+  orderId: string;
+  checkoutId?: string;
+  token?: string;
+}): Promise<EmbeddedCheckoutSession> {
+  const params = new URLSearchParams({ orderId: input.orderId });
+  if (input.checkoutId) params.set('checkoutId', input.checkoutId);
+  if (input.token) params.set('token', input.token);
+  return request<EmbeddedCheckoutSession>(`/api/payments/checkout-session?${params.toString()}`);
+}
+
+/** Creates a fresh embedded attempt for the same pending order after the previous session expired. */
+export function restartCheckoutSession(input: {
+  orderId: string;
+  token?: string;
+}): Promise<EmbeddedCheckoutSession> {
+  return request<EmbeddedCheckoutSession>('/api/payments/checkout-session', {
+    method: 'POST',
+    body: input,
+  });
 }
 
 /**

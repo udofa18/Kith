@@ -26,7 +26,8 @@ member's notification preferences, and what is implemented in each phase.
   signed link), lifecycle/re-engagement campaigns, admin/ops alerts, support auto-ack/forward,
   dispute notices, suspicious sign-in detection, event update/cancel notices, price-drop and
   back-in-stock alerts, review requests, new-article follower notices, data-export and
-  deletion-completed notices.
+  deletion-completed notices, and transactional community acceptance emails (join request
+  approved, with a payment-required variant for real-money communities).
 
 ## Notix setup
 
@@ -83,7 +84,7 @@ address are skipped.
 | `api/_lib/emailWebhook.ts` | Raw-body Notix webhook handler: signature check, event log, delivery status, bounce/complaint suppression. |
 | `api/_lib/emailVerification.ts` | Real email verification: Notix 6-digit code + signed link, hashed challenge in `email_verifications/{uid}`, resend cooldown/attempt limit, Google trust backfill. |
 | `api/_lib/emailJobs.ts` | Scheduled jobs: quiet-hours queue delivery, daily/weekly digests, event reminders, boost expiry notices, lifecycle/re-engagement sends, review requests, daily ops summary, and `processEmailJobs`. |
-| `api/_lib/emailRoutes.ts` | HTTP handlers for welcome, security alerts/sign-in risk (self or admin-targeted), notification email, one-click unsubscribe, password reset, support, event/product/article notices, admin campaigns, account export/deletion notices and report alerts. |
+| `api/_lib/emailRoutes.ts` | HTTP handlers for welcome, security alerts/sign-in risk (self or admin-targeted), notification email, one-click unsubscribe, password reset, support, event/product/article/community acceptance notices, admin campaigns, account export/deletion notices and report alerts. |
 | `api/_lib/apiApp.ts` | Registers all routes (webhook before JSON parsing), verification GET/POST and folds email jobs into the nightly reconcile cron. |
 | `api/email/[action].ts` | Vercel entrypoint for `/api/email/*` (the 12th function, within the Hobby limit). |
 | `src/lib/emailClient.ts` | Browser helpers that call the email endpoints with the Firebase ID token. |
@@ -207,9 +208,23 @@ suppression/bounces.
 - **Status:** hooked through `createNotification` in Phase 1; dedicated message/message-request
   copy and digest handling done in Phase 2. Deeper per-thread throttling refinements remain.
 
-### 6. Communities — preference-controlled (`communities`)
+### 6. Communities
 
-- Invite, join request received (admins), approved/rejected (applicant), role change, removal/ban,
+**Transactional — always send** (bypass the notification matrix, pause and quiet hours; still
+respect Notix suppression/bounces):
+
+- Join request approved / accepted into a community — `communityAcceptedEmail` keyed
+  `community-accepted:<communityId>:<uid>:<cycle>:<mode>`. Approving in
+  `CommunitySettingsCenter` calls `POST /api/email/community`; the server verifies the caller
+  moderates the community and the request is approved. Free/XP approvals send the "you're in"
+  copy; real-money approvals send "approved — pay to finish joining" with the fee. Paid
+  memberships granted by `grantCommunityMembership` (after payment) also get the "you're in"
+  copy keyed by order id. Opening an approved free community from `CommunityDetailsModal`
+  re-checks idempotently so older approvals still receive their email. — **Done (Phase 3)**.
+
+**Preference-controlled (`communities`):**
+
+- Invite, join request received (admins), rejected (applicant), role change, removal/ban,
   announcement / channel mention, paid membership lifecycle, moderation action.
 - **Status:** notification email pipeline done in Phase 1; dedicated community/channel copy and
   membership renewal reminder emails (`7d`, `3d`, `1d`, `expired`, `grace_end`, plus a `retry`

@@ -1,6 +1,7 @@
 /**
  * Field mapping between Firestore (camelCase) and Postgres (snake_case).
  */
+import { FREE_DAILY_GIFT_XP } from './giftCatalog';
 
 export function firestoreTimestampToIso(value: unknown): string | null {
   if (!value) return null;
@@ -39,7 +40,7 @@ export function firestoreUserToRow(id: string, data: Record<string, unknown>) {
     total_impressions: (data.totalImpressions as number) ?? 0,
     xp: (data.xp as number) ?? 100,
     badges: (data.badges as string[]) || [],
-    daily_gifting_remaining: (data.dailyGiftingRemaining as number) ?? 100,
+    daily_gifting_remaining: (data.dailyGiftingRemaining as number) ?? FREE_DAILY_GIFT_XP,
     last_gifting_reset: firestoreTimestampToIso(data.lastGiftingReset) || new Date().toISOString(),
     providers: (data.providers as string[]) || [],
     role: (data.role as string) || 'user',
@@ -122,6 +123,10 @@ export function supabaseUserToApp(row: Record<string, unknown>) {
     badges: row.badges,
     dailyGiftingRemaining: row.daily_gifting_remaining,
     lastGiftingReset: row.last_gifting_reset,
+    isPremium: row.is_premium === true,
+    premiumUntilMs: typeof row.premium_until_ms === 'number' ? row.premium_until_ms : null,
+    premiumUntil:
+      typeof row.premium_until_ms === 'number' ? new Date(row.premium_until_ms).toISOString() : null,
     providers: row.providers,
     role: row.role,
     settings: row.settings,

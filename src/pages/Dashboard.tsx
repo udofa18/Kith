@@ -11,6 +11,7 @@ import { typeLabel } from '../components/marketplace/MarketCard';
 import {
   BalanceResponse,
   beginCheckout,
+  checkoutUrlFor,
   downloadProduct,
   formatPrice,
   getCreatorBalance,
@@ -276,8 +277,7 @@ export default function Dashboard() {
               <div>
                 <p className="font-semibold">Payouts are coming soon</p>
                 <p className="text-sm text-muted-foreground">
-                  Keep selling with Paystack. Paid sales are saved in your Kith balance until
-                  withdrawals open.
+                  Keep selling. Paid sales are saved in your Kith balance until withdrawals open.
                 </p>
               </div>
             </div>
@@ -568,8 +568,9 @@ function PromoteControl({ productId }: { productId: string }) {
     setBusy(true);
     try {
       const result = await beginCheckout('product_boost', productId, tierId);
-      if (!result.authorizationUrl) throw new Error('Could not start checkout');
-      window.location.href = result.authorizationUrl;
+      const destination = checkoutUrlFor(result);
+      if (!destination) throw new Error('Could not start checkout');
+      window.location.href = destination;
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Could not start checkout');
       setBusy(false);

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -65,16 +66,48 @@ function firestoreFake(state: { community: any; member: any; joinRequest?: any; 
 function fakeDb(state: any) {
   return {
     from(table: string) {
-      const query: any = { table, __update: null };
+      const query: any = { table, filters: {}, nullFilters: {}, inFilters: {}, __update: null };
       query.select = () => query;
-      query.eq = () => query;
-      query.is = () => query;
+      query.eq = (column: string, value: unknown) => {
+        query.filters[column] = value;
+        return query;
+      };
+      query.is = (column: string, value: unknown) => {
+        query.nullFilters[column] = value;
+        return query;
+      };
+      query.in = (column: string, values: unknown[]) => {
+        query.inFilters[column] = values;
+        return query;
+      };
       query.order = () => query;
       query.limit = () => query;
+
+      const matches = (row: any) => {
+        for (const [column, value] of Object.entries(query.filters)) {
+          if (row[column] !== value) return false;
+        }
+        for (const [column, values] of Object.entries(query.inFilters as Record<string, unknown[]>)) {
+          if (!values.includes(row[column])) return false;
+        }
+        for (const [column, value] of Object.entries(query.nullFilters)) {
+          if (value === null ? row[column] != null : row[column] !== value) return false;
+        }
+        return true;
+      };
+
       query.maybeSingle = async () => {
-        if (table === 'users') return { data: { email: 'buyer@example.com', display_name: 'Buyer' }, error: null };
+        if (table === 'users') {
+          if (Array.isArray(state.usersList)) return { data: state.usersList.find(matches) ?? null, error: null };
+          return { data: { email: 'buyer@example.com', display_name: 'Buyer' }, error: null };
+        }
         if (table === 'community_subscription_plans') return { data: state.plan, error: state.planError ?? null };
-        if (table === 'community_subscriptions') return { data: state.subscription, error: null };
+        if (table === 'community_subscriptions') {
+          if (Array.isArray(state.subscriptionRows)) {
+            return { data: state.subscriptionRows.find(matches) ?? null, error: null };
+          }
+          return { data: state.subscription, error: null };
+        }
         return { data: null, error: null };
       };
       query.single = async () => {
@@ -97,7 +130,42 @@ function fakeDb(state: any) {
         return query;
       };
       query.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
-        if (query.__update) state.updates.push({ table, row: query.__update });
+        if (query.__update) {
+          if (table === 'community_subscriptions' && Array.isArray(state.subscriptionRows)) {
+            const targets = state.subscriptionRows.filter(matches);
+            const code = query.__update.provider_subscription_id;
+            const clash =
+              code != null &&
+              state.subscriptionRows.some(
+                (row: any) =>
+                  row.provider_subscription_id === code && !targets.some((target: any) => target.id === row.id),
+              );
+            if (clash) {
+              return Promise.resolve({
+                error: {
+                  code: '23505',
+                  details: `Key (provider_subscription_id)=(${code}) already exists.`,
+                  message:
+                    'duplicate key value violates unique constraint "community_subscriptions_provider_subscription_id_key"',
+                },
+              }).then(resolve, reject);
+            }
+            state.updates.push({ table, row: query.__update });
+            for (const row of targets) Object.assign(row, query.__update);
+            return Promise.resolve({ error: null }).then(resolve, reject);
+          }
+          state.updates.push({ table, row: query.__update });
+          return Promise.resolve({ error: null }).then(resolve, reject);
+        }
+        if (table === 'users' && Array.isArray(state.usersList)) {
+          return Promise.resolve({ data: state.usersList.filter(matches), error: null }).then(resolve, reject);
+        }
+        if (table === 'community_subscription_plans') {
+          return Promise.resolve({ data: state.plan ? [state.plan] : [], error: null }).then(resolve, reject);
+        }
+        if (table === 'community_subscriptions' && Array.isArray(state.subscriptionRows)) {
+          return Promise.resolve({ data: state.subscriptionRows.filter(matches), error: null }).then(resolve, reject);
+        }
         return Promise.resolve({ error: null }).then(resolve, reject);
       };
       return query;
@@ -443,6 +511,94 @@ describe('community membership payments', () => {
     expect(result.status).toBe(200);
     expect(result.body).toEqual({ cancelled: false, mode: 'period_end' });
     expect(mocks.disableSubscription).not.toHaveBeenCalled();
+  });
+
+  describe('Paystack subscription.create linking', () => {
+    function communityRow(overrides: Record<string, any> = {}) {
+      return {
+        id: 'sub-row',
+        community_id: 'community-1',
+        member_id: BUYER,
+        seller_id: OWNER,
+        provider_plan_code: 'PLN_monthly123',
+        provider_subscription_id: null,
+        provider_customer_code: null,
+        provider_email_token: null,
+        currency: 'NGN',
+        amount_cents: 1500,
+        interval: 'month',
+        status: 'pending',
+        current_period_end: null,
+        ...overrides,
+      };
+    }
+
+    function subscriptionCreated(overrides: Record<string, any> = {}) {
+      const body = Buffer.from(
+        JSON.stringify({
+          event: 'subscription.create',
+          data: {
+            subscription_code: 'SUB_new',
+            email_token: 'email-token',
+            next_payment_date: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+            plan: { plan_code: 'PLN_monthly123' },
+            customer: { email: 'buyer@example.com', customer_code: 'CUS_1' },
+            ...overrides,
+          },
+        }),
+      );
+      return { body, signature: crypto.createHmac('sha512', 'sk_test_paystack').update(body).digest('hex') };
+    }
+
+    beforeEach(() => {
+      state.plan = { provider_plan_code: 'PLN_monthly123' };
+      state.usersList = [
+        { id: BUYER, email: 'buyer@example.com', display_name: 'Buyer' },
+        { id: 'buyer-2', email: 'other@example.com', display_name: 'Other' },
+      ];
+    });
+
+    it('keeps an already-linked code on its own row instead of re-linking a pending row', async () => {
+      state.subscriptionRows = [
+        communityRow({ id: 'sub-active', provider_subscription_id: 'SUB_new', status: 'active' }),
+        communityRow({ id: 'sub-pending', member_id: 'buyer-2' }),
+      ];
+
+      const { handlePaystackWebhook } = await import('../api/_lib/payments.js');
+      const { body, signature } = subscriptionCreated();
+      const result = await handlePaystackWebhook(body, signature);
+
+      expect(result.status).toBe(200);
+      expect(state.subscriptionRows.find((row: any) => row.id === 'sub-pending')).toMatchObject({
+        provider_subscription_id: null,
+        status: 'pending',
+      });
+      expect(state.subscriptionRows.find((row: any) => row.id === 'sub-active')).toMatchObject({
+        provider_subscription_id: 'SUB_new',
+        status: 'active',
+      });
+    });
+
+    it('links the pending community row whose member email matches the customer', async () => {
+      state.subscriptionRows = [
+        communityRow({ id: 'sub-other', member_id: 'buyer-2' }),
+        communityRow({ id: 'sub-buyer', member_id: BUYER }),
+      ];
+
+      const { handlePaystackWebhook } = await import('../api/_lib/payments.js');
+      const { body, signature } = subscriptionCreated();
+      const result = await handlePaystackWebhook(body, signature);
+
+      expect(result.status).toBe(200);
+      expect(state.subscriptionRows.find((row: any) => row.id === 'sub-buyer')).toMatchObject({
+        provider_subscription_id: 'SUB_new',
+        status: 'active',
+      });
+      expect(state.subscriptionRows.find((row: any) => row.id === 'sub-other')).toMatchObject({
+        provider_subscription_id: null,
+        status: 'pending',
+      });
+    });
   });
 });
 

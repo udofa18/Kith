@@ -216,8 +216,9 @@ export default function RefundDialog({
             <div className="flex items-start gap-2 rounded-control border border-warning/35 bg-warning/10 px-3 py-2.5 text-[11px] leading-relaxed text-warning">
               <AlertTriangle size={15} className="mt-0.5 shrink-0" />
               <span>
-                Refunds are final. Paystack returns the money to the buyer. If your available balance
-                cannot cover the creator share, wait for pending earnings to clear and try again.
+                Refunds are final. Your payment provider returns the money to the buyer. If your
+                available balance cannot cover the creator share, wait for pending earnings to clear and
+                try again.
               </span>
             </div>
 

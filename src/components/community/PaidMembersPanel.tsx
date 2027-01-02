@@ -247,7 +247,7 @@ export default function PaidMembersPanel({ communityId }: { communityId: string 
                     <td className="px-4 py-4">
                       <div className="space-y-1">
                         <CopyButton value={row.orderId} label="Kith reference" />
-                        <CopyButton value={row.providerTransactionId} label="Paystack transaction id" />
+                        <CopyButton value={row.providerTransactionId} label="Provider transaction id" />
                       </div>
                     </td>
                     <td className="px-4 py-4 text-right">
@@ -267,8 +267,8 @@ export default function PaidMembersPanel({ communityId }: { communityId: string 
       )}
 
       <p className="flex items-center gap-1.5 text-xs text-foreground/35">
-        <CreditCard size={13} /> References are the Kith order id (also the Paystack reference) and
-        Paystack's numeric transaction id.
+        <CreditCard size={13} /> References are the Kith order id and the payment provider’s
+        transaction id.
       </p>
     </div>
   );

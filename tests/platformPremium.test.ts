@@ -66,14 +66,27 @@ function firestoreFake(state: any) {
 function fakeDb(state: any) {
   return {
     from(table: string) {
-      const query: any = { table, filters: {}, __update: null, contains: false };
+      const query: any = {
+        table,
+        filters: {},
+        nullFilters: {},
+        inFilters: {},
+        __update: null,
+        contains: false,
+      };
       query.select = () => query;
       query.eq = (column: string, value: unknown) => {
         query.filters[column] = value;
         return query;
       };
-      query.is = () => query;
-      query.in = () => query;
+      query.is = (column: string, value: unknown) => {
+        query.nullFilters[column] = value;
+        return query;
+      };
+      query.in = (column: string, values: unknown[]) => {
+        query.inFilters[column] = values;
+        return query;
+      };
       query.contains = () => {
         query.contains = true;
         return query;
@@ -81,12 +94,31 @@ function fakeDb(state: any) {
       query.order = () => query;
       query.limit = () => query;
 
+      const matches = (row: any) => {
+        for (const [column, value] of Object.entries(query.filters)) {
+          if (row[column] !== value) return false;
+        }
+        for (const [column, values] of Object.entries(query.inFilters as Record<string, unknown[]>)) {
+          if (!values.includes(row[column])) return false;
+        }
+        for (const [column, value] of Object.entries(query.nullFilters)) {
+          if (value === null ? row[column] != null : row[column] !== value) return false;
+        }
+        return true;
+      };
+
       query.maybeSingle = async () => {
         if (table === 'users') {
+          if (Array.isArray(state.usersList)) {
+            return { data: state.usersList.find(matches) ?? null, error: null };
+          }
           return { data: { email: 'buyer@example.com', display_name: 'Buyer' }, error: null };
         }
         if (table === 'platform_subscription_plans') return { data: state.planCache, error: null };
         if (table === 'platform_subscriptions') {
+          if (Array.isArray(state.platformRows)) {
+            return { data: state.platformRows.find(matches) ?? null, error: null };
+          }
           if (query.filters.provider_subscription_id) {
             const code = state.platformSub?.provider_subscription_id;
             return {
@@ -132,6 +164,29 @@ function fakeDb(state: any) {
 
       query.then = (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
         if (query.__update) {
+          if (table === 'platform_subscriptions' && Array.isArray(state.platformRows)) {
+            const targets = state.platformRows.filter(matches);
+            const code = query.__update.provider_subscription_id;
+            const clash =
+              code != null &&
+              state.platformRows.some(
+                (row: any) =>
+                  row.provider_subscription_id === code && !targets.some((target: any) => target.id === row.id),
+              );
+            if (clash) {
+              return Promise.resolve({
+                error: {
+                  code: '23505',
+                  details: `Key (provider_subscription_id)=(${code}) already exists.`,
+                  message:
+                    'duplicate key value violates unique constraint "platform_subscriptions_provider_subscription_id_key"',
+                },
+              }).then(resolve, reject);
+            }
+            state.updates.push({ table, row: query.__update });
+            for (const row of targets) Object.assign(row, query.__update);
+            return Promise.resolve({ error: null }).then(resolve, reject);
+          }
           state.updates.push({ table, row: query.__update });
           if (table === 'platform_subscriptions' && state.platformSub) {
             Object.assign(state.platformSub, query.__update);
@@ -139,7 +194,19 @@ function fakeDb(state: any) {
           return Promise.resolve({ error: null }).then(resolve, reject);
         }
         if (table === 'platform_subscriptions') {
+          if (Array.isArray(state.platformRows)) {
+            return Promise.resolve({ data: state.platformRows.filter(matches), error: null }).then(resolve, reject);
+          }
           return Promise.resolve({ data: state.platformSubs, error: null }).then(resolve, reject);
+        }
+        if (table === 'users' && Array.isArray(state.usersList)) {
+          return Promise.resolve({ data: state.usersList.filter(matches), error: null }).then(resolve, reject);
+        }
+        if (table === 'payment_events' && Array.isArray(state.paymentEvents)) {
+          return Promise.resolve({ data: state.paymentEvents.filter(matches), error: null }).then(resolve, reject);
+        }
+        if (table === 'platform_subscription_plans' && state.planCache) {
+          return Promise.resolve({ data: [state.planCache], error: null }).then(resolve, reject);
         }
         return Promise.resolve({ data: null, error: null }).then(resolve, reject);
       };
@@ -339,6 +406,10 @@ describe('Kith Premium payments', () => {
       table: 'platform_subscriptions',
       row: expect.objectContaining({ status: 'active', last_invoice_code: 'INV_premium_1', last_order_id: order.id }),
     });
+    expect(state.updates).toContainEqual({
+      table: 'users',
+      row: expect.objectContaining({ is_premium: true, premium_until_ms: Date.parse(periodEnd) }),
+    });
 
     // A retried invoice reuses the same paid order and never extends or re-writes entitlement.
     const setsAfterFirst = state.sets.length;
@@ -430,6 +501,155 @@ describe('Kith Premium payments', () => {
     expect(state.updates).toContainEqual({
       table: 'platform_subscriptions',
       row: expect.objectContaining({ status: 'completed' }),
+    });
+    expect(state.updates).toContainEqual({
+      table: 'users',
+      row: expect.objectContaining({ is_premium: false, premium_until_ms: Date.parse(periodEnd) }),
+    });
+  });
+
+  describe('Paystack subscription.create linking', () => {
+    function subscriptionCreatedEvent(overrides: Record<string, any> = {}) {
+      const event = {
+        event: 'subscription.create',
+        data: {
+          subscription_code: 'SUB_premium',
+          email_token: 'email-token',
+          next_payment_date: new Date(Date.now() + 30 * DAY).toISOString(),
+          plan: { plan_code: 'PLN_premium123' },
+          customer: { email: 'buyer@example.com', customer_code: 'CUS_1' },
+          ...overrides,
+        },
+      };
+      const body = Buffer.from(JSON.stringify(event));
+      return { body, signature: legacySignature(body, 'sk_test_paystack') };
+    }
+
+    function platformRow(overrides: Record<string, any> = {}) {
+      return {
+        id: 'sub-row',
+        buyer_id: BUYER,
+        plan_id: 'monthly_ngn',
+        provider_plan_code: 'PLN_premium123',
+        provider_subscription_id: null,
+        provider_customer_code: null,
+        provider_email_token: null,
+        currency: 'NGN',
+        amount_cents: 250_000,
+        interval: 'month',
+        status: 'pending',
+        current_period_end: null,
+        last_order_id: null,
+        last_invoice_code: null,
+        ...overrides,
+      };
+    }
+
+    beforeEach(() => {
+      state.planCache = {
+        plan_id: 'monthly_ngn',
+        provider_plan_code: 'PLN_premium123',
+        currency: 'NGN',
+        amount_cents: 250_000,
+      };
+      state.usersList = [
+        { id: BUYER, email: 'buyer@example.com', display_name: 'Buyer' },
+        { id: 'buyer-2', email: 'other@example.com', display_name: 'Other' },
+      ];
+    });
+
+    it('keeps an already-linked code on its own row instead of re-linking a pending row', async () => {
+      state.platformRows = [
+        platformRow({
+          id: 'sub-active',
+          buyer_id: BUYER,
+          provider_subscription_id: 'SUB_premium',
+          provider_email_token: 'email-token',
+          status: 'active',
+        }),
+        platformRow({ id: 'sub-pending', buyer_id: 'buyer-2' }),
+      ];
+
+      const { handlePaystackWebhook } = await import('../api/_lib/payments.js');
+      const { body, signature } = subscriptionCreatedEvent();
+      const result = await handlePaystackWebhook(body, signature);
+
+      expect(result.status).toBe(200);
+      expect(state.platformRows.find((row: any) => row.id === 'sub-active')).toMatchObject({
+        provider_subscription_id: 'SUB_premium',
+        status: 'active',
+      });
+      expect(state.platformRows.find((row: any) => row.id === 'sub-pending')).toMatchObject({
+        provider_subscription_id: null,
+        status: 'pending',
+      });
+    });
+
+    it('links the pending row whose buyer email matches the Paystack customer', async () => {
+      state.platformRows = [
+        platformRow({ id: 'sub-other', buyer_id: 'buyer-2' }),
+        platformRow({ id: 'sub-buyer', buyer_id: BUYER }),
+      ];
+
+      const { handlePaystackWebhook } = await import('../api/_lib/payments.js');
+      const { body, signature } = subscriptionCreatedEvent();
+      const result = await handlePaystackWebhook(body, signature);
+
+      expect(result.status).toBe(200);
+      expect(state.platformRows.find((row: any) => row.id === 'sub-buyer')).toMatchObject({
+        provider_subscription_id: 'SUB_premium',
+        status: 'active',
+      });
+      expect(state.platformRows.find((row: any) => row.id === 'sub-other')).toMatchObject({
+        provider_subscription_id: null,
+        status: 'pending',
+      });
+    });
+
+    it('acknowledges without linking when no pending row belongs to the customer', async () => {
+      state.platformRows = [platformRow({ id: 'sub-buyer', buyer_id: BUYER })];
+
+      const { handlePaystackWebhook } = await import('../api/_lib/payments.js');
+      const { body, signature } = subscriptionCreatedEvent({
+        customer: { email: 'stranger@example.com', customer_code: 'CUS_x' },
+      });
+      const result = await handlePaystackWebhook(body, signature);
+
+      expect(result.status).toBe(200);
+      expect(state.platformRows[0]).toMatchObject({ provider_subscription_id: null, status: 'pending' });
+    });
+
+    it('repairs billing without failing when the stored event belongs to a code linked elsewhere', async () => {
+      state.platformRows = [
+        platformRow({ id: 'sub-buyer', buyer_id: BUYER }),
+        platformRow({
+          id: 'sub-other',
+          buyer_id: 'buyer-2',
+          provider_subscription_id: 'SUB_premium',
+          status: 'active',
+        }),
+      ];
+      state.paymentEvents = [
+        {
+          provider: 'paystack',
+          type: 'subscription.create',
+          payload: JSON.parse(subscriptionCreatedEvent().body.toString('utf8')),
+        },
+      ];
+
+      const { getMyPremium } = await import('../api/_lib/payments.js');
+      const result = await getMyPremium('Bearer token');
+
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({ premium: expect.objectContaining({ status: 'pending' }) });
+      expect(state.platformRows.find((row: any) => row.id === 'sub-other')).toMatchObject({
+        provider_subscription_id: 'SUB_premium',
+        status: 'active',
+      });
+      expect(state.platformRows.find((row: any) => row.id === 'sub-buyer')).toMatchObject({
+        provider_subscription_id: null,
+        status: 'pending',
+      });
     });
   });
 });

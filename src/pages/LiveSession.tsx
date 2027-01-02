@@ -78,7 +78,9 @@ import HostTag from '../components/live/HostTag';
 import UnreadBadge from '../components/live/UnreadBadge';
 import { useLiveChatUnread } from '../hooks/useLiveChatUnread';
 import LiveGiftSheet from '../components/live/LiveGiftSheet';
-import type { LiveGiftAnnouncement } from '../lib/liveGifts';
+import GiftMomentLayer, { type GiftMoment } from '../components/live/GiftMomentLayer';
+import { collectibleBySlug } from '../lib/giftCatalog';
+import { liveGiftHeadline, type LiveGiftAnnouncement } from '../lib/liveGifts';
 import Avatar from '../components/ui/Avatar';
 import { LoadingBot } from '../components/loading/LoadingBot';
 import axios from 'axios';
@@ -810,12 +812,7 @@ export default function LiveSession() {
               }}
               onJoin={name => addNotification(`${name} joined the room`, 'join')}
               onLeave={name => addNotification(`${name} left the room`, 'leave')}
-              onGift={gift =>
-                addNotification(
-                  `${gift.senderName} sent ${gift.emoji} ${gift.giftName} to ${gift.recipientName} · +${gift.amount} XP`,
-                  'gift',
-                )
-              }
+              onGift={gift => addNotification(liveGiftHeadline(gift), 'gift')}
             />
 
             <ModerationBridge
@@ -834,12 +831,7 @@ export default function LiveSession() {
                   onLeave={handleLeave}
                   hostId={event?.hostId}
                   eventId={eventId}
-                  onGiftSent={gift =>
-                    addNotification(
-                      `${gift.senderName} sent ${gift.emoji} ${gift.giftName} to ${gift.recipientName} · +${gift.amount} XP`,
-                      'gift',
-                    )
-                  }
+                  onGiftSent={gift => addNotification(liveGiftHeadline(gift), 'gift')}
                 />
               </div>
             </div>
@@ -1133,7 +1125,11 @@ function ParticipantListener({
     const handleData = (payload: Uint8Array) => {
       try {
         const data = JSON.parse(new TextDecoder().decode(payload));
-        if (data?.type === 'gift' && typeof data.emoji === 'string' && typeof data.senderName === 'string') {
+        if (
+          data?.type === 'gift' &&
+          (typeof data.emoji === 'string' || typeof data.giftSlug === 'string') &&
+          typeof data.senderName === 'string'
+        ) {
           handlersRef.current.onGift(data as LiveGiftAnnouncement);
         }
       } catch {
@@ -2234,6 +2230,7 @@ function CustomControlBar({
   const [showReactions, setShowReactions] = useState(false);
   const [showGifts, setShowGifts] = useState(false);
   const [activeReactions, setActiveReactions] = useState<FloatingReaction[]>([]);
+  const [activeMoments, setActiveMoments] = useState<GiftMoment[]>([]);
   const [reactionLayer, setReactionLayer] = useState<HTMLElement | null>(null);
   const reactionSeq = useRef(0);
   const [me, setMe] = useState(() => ({
@@ -2295,11 +2292,37 @@ function CustomControlBar({
     [],
   );
 
+  const dismissMoment = useCallback((id: number) => {
+    setActiveMoments(prev => prev.filter(item => item.id !== id));
+  }, []);
+
   const spawnGift = useCallback((gift: LiveGiftAnnouncement) => {
+    const collectible = gift.giftSlug ? collectibleBySlug(gift.giftSlug) : null;
+
+    if (collectible) {
+      const id = (reactionSeq.current += 1);
+      const moment: GiftMoment = {
+        id,
+        gift: collectible,
+        amount: gift.amount,
+        senderName: gift.senderName,
+        senderPhoto: gift.senderPhoto,
+        recipientName: gift.recipientName,
+      };
+      setActiveMoments(prev => [...prev.slice(-2), moment]);
+      // Legends hold the full-stage moment a little longer; both can be
+      // dismissed early when they are Legends.
+      const ttlMs = collectible.collection === 'legends' ? 6500 : 3600;
+      window.setTimeout(() => {
+        setActiveMoments(prev => prev.filter(item => item.id !== id));
+      }, ttlMs);
+      return;
+    }
+
     const id = (reactionSeq.current += 1);
     const reaction: FloatingReaction = {
       id,
-      emoji: gift.emoji,
+      emoji: gift.emoji || '🎁',
       name: gift.senderName,
       photo: gift.senderPhoto,
       kind: 'gift',
@@ -2361,7 +2384,11 @@ function CustomControlBar({
         if (data.type === 'reaction' && typeof data.emoji === 'string') {
           spawnReaction(data.emoji, { name: data.name, photo: data.photo });
         }
-        if (data.type === 'gift' && typeof data.emoji === 'string' && typeof data.senderName === 'string') {
+        if (
+          data.type === 'gift' &&
+          (typeof data.emoji === 'string' || typeof data.giftSlug === 'string') &&
+          typeof data.senderName === 'string'
+        ) {
           spawnGift(data as LiveGiftAnnouncement);
         }
       } catch {
@@ -2373,7 +2400,7 @@ function CustomControlBar({
     return () => {
       room.off('dataReceived', handleData);
     };
-  }, [room, spawnReaction]);
+  }, [room, spawnReaction, spawnGift]);
 
   const toggleHand = async () => {
     if (!allowHands) {
@@ -2407,7 +2434,13 @@ function CustomControlBar({
   return (
     <div className="flex flex-col items-center gap-4 pb-4">
       {reactionLayer &&
-        createPortal(<LiveReactionLayer reactions={activeReactions} />, reactionLayer)}
+        createPortal(
+          <>
+            <LiveReactionLayer reactions={activeReactions} />
+            <GiftMomentLayer moments={activeMoments} onDismiss={dismissMoment} />
+          </>,
+          reactionLayer,
+        )}
 
       <div className="flex max-w-full items-center gap-2 rounded-3xl border border-white/10 bg-black/60 px-2 py-2.5 shadow-[0_0_50px_rgba(0,0,0,0.5)] backdrop-blur-3xl sm:gap-3 sm:px-6 sm:py-3">
         {/* Track and reaction controls scroll on narrow phones; Leave stays

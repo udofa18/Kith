@@ -27,6 +27,7 @@ import { toast } from 'react-hot-toast';
 import { formatDate } from '../lib/utils';
 import { addFeePayment, canAfford, feeFields, feeOf, formatFee, validateFee, type CommunityFee } from '../lib/communityPricing';
 import { recordXpEvent } from '../lib/xp';
+import { notifyCommunityAccepted } from '../lib/emailClient';
 import FeeEditor from './community/FeeEditor';
 import MemberActionModal from './community/MemberActionModal';
 import BansPanel from './community/BansPanel';
@@ -501,6 +502,11 @@ function MembershipSection({ communityId, community, form, setForm, onSave, isSa
                 } catch (notifyError) {
                     console.error('Could not notify the approved applicant:', notifyError);
                 }
+                void notifyCommunityAccepted({
+                    communityId,
+                    requestId: request.id,
+                    applicantId: request.userId || request.id,
+                });
                 toast.success(`${request.userName || 'This person'} can now pay to join`);
                 return;
             }
@@ -546,6 +552,22 @@ function MembershipSection({ communityId, community, form, setForm, onSave, isSa
             // Increment member count
             const communityRef = doc(db, 'communities', communityId);
             batch.update(communityRef, { memberCount: increment(1) });
+
+            // In-app welcome from the approver. Acceptance email is sent transactionally by the
+            // server after commit, so this must not go through notifyEmailActivity.
+            batch.set(doc(collection(db, 'notifications')), {
+                recipientId: request.userId,
+                senderId: auth.currentUser?.uid,
+                senderName: auth.currentUser?.displayName || 'Community admin',
+                senderPhoto: auth.currentUser?.photoURL || '',
+                type: 'community',
+                category: 'community',
+                priority: 'normal',
+                content: `You've been accepted into ${latest?.name || form.name || 'the community'}. Welcome!`,
+                relatedId: communityId,
+                read: false,
+                createdAt: serverTimestamp(),
+            });
 
             // Send join notification if welcome message exists or just first join
             try {
@@ -610,6 +632,11 @@ function MembershipSection({ communityId, community, form, setForm, onSave, isSa
             }
 
             await batch.commit();
+            void notifyCommunityAccepted({
+                communityId,
+                requestId: request.id,
+                applicantId: request.userId || request.id,
+            });
             if (fee && fee.currency === 'xp' && request.userId !== latest?.creatorId) {
                 await recordXpEvent(request.userId, {
                     amount: -fee.amount,

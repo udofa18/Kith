@@ -560,7 +560,7 @@ export default function ProductEditor() {
     {
       key: 'price',
       label: 'Price in naira',
-      hint: 'Free is fine. Paid listings are charged in naira through Paystack.',
+      hint: 'Free is fine. Paid listings are charged in naira at checkout.',
       done: isFree || form.currency === 'NGN',
       step: 3,
       required: false,
@@ -1116,8 +1116,8 @@ export default function ProductEditor() {
           <div className="flex items-start gap-3 rounded-card border border-border bg-surface p-4 text-sm">
             <Wallet size={18} className="mt-0.5 shrink-0 text-primary" />
             <p>
-              This listing is priced in naira (₦). Buyers pay through Paystack and prices are never
-              converted between currencies.
+              This listing is priced in naira (₦). Buyers pay through Kith’s secure checkout and prices
+              are never converted between currencies.
             </p>
           </div>
         )}
@@ -1493,7 +1493,7 @@ export default function ProductEditor() {
                         </div>
                         <p className="text-xs text-muted-foreground">
                           {form.currency === 'NGN'
-                            ? 'Charged with Paystack in naira. Naira prices are stored as kobo. Switching currency never converts the number.'
+                            ? 'Charged in naira at checkout. Naira prices are stored as kobo. Switching currency never converts the number.'
                             : 'This listing is in US dollars. USD checkout is paused, so switch to naira to make it buyable again.'}
                         </p>
                       </div>
@@ -1545,7 +1545,7 @@ export default function ProductEditor() {
                   <div className="flex-1 space-y-1">
                     <p className="font-semibold">Naira payouts are live</p>
                     <p className="text-muted-foreground">
-                      Paid listings are charged in naira through Paystack. Add your bank in{' '}
+                      Paid listings are charged in naira at checkout. Add your bank in{' '}
                       <Link to="/studio/payouts" className="font-semibold text-primary hover:underline">
                         Studio payouts
                       </Link>{' '}

@@ -71,7 +71,7 @@ export default function PayoutSettingsPage() {
       <div>
         <h1 className="text-3xl font-bold tracking-tight">Earnings &amp; payouts</h1>
         <p className="mt-2 text-[var(--ds-muted-foreground)]">
-          Paystack collects naira and every sale is saved in your Kith naira balance. Withdrawals are
+          Bachs collects naira and every sale is saved in your Kith naira balance. Withdrawals are
           coming soon, and older dollar earnings remain listed separately.
         </p>
       </div>
@@ -141,7 +141,9 @@ export default function PayoutSettingsPage() {
                       {earning.orderId && (
                         <p className="mt-1 font-mono text-[11px] text-[var(--ds-faint)]">
                           Ref {earning.orderId.slice(0, 8)}…
-                          {earning.providerTransactionId ? ` · Paystack ${earning.providerTransactionId}` : ''}
+                          {earning.providerTransactionId
+                            ? ` · ${earning.provider === 'paystack' ? 'Paystack' : earning.provider === 'bachs' ? 'Bachs' : 'Payment'} ${earning.providerTransactionId}`
+                            : ''}
                         </p>
                       )}
                     </div>

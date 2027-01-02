@@ -16,6 +16,7 @@ import {
   backInStockEmail,
   boostExpiryEmail,
   boostReceiptEmail,
+  communityAcceptedEmail,
   dataExportReadyEmail,
   disputeEmail,
   downloadReadyEmail,
@@ -1482,6 +1483,43 @@ export async function notifyMembershipReminder(
       periodEnd: input.periodEnd,
       accessUntil: input.accessUntil,
       nonRenewing: input.nonRenewing,
+      url: `${appUrl}/community/${input.communityId}`,
+      appUrl,
+    }),
+  });
+}
+
+export interface CommunityAcceptedEmailInput {
+  communityId: string;
+  communityName: string;
+  applicantId: string;
+  mode: 'accepted' | 'approved_pending_payment';
+  /**
+   * Stable per approval/payment cycle (e.g. request createdAt or order id). Included in the
+   * idempotency key so a re-join after leaving can receive a fresh email.
+   */
+  cycleKey?: string | null;
+  feeLabel?: string | null;
+}
+
+/** Transactional acceptance / approved-awaiting-payment notice for a community join request. */
+export async function sendCommunityAcceptedEmail(
+  input: CommunityAcceptedEmailInput,
+): Promise<SendEmailOutcome> {
+  if (!notixConfigured()) return { ok: false, skipped: 'not_configured' };
+  const recipient = await resolveRecipient(input.applicantId);
+  if (!recipient) return { ok: false, skipped: 'no_recipient' };
+  const appUrl = emailAppUrl();
+  const cycle = (input.cycleKey || 'joined').replace(/[^a-zA-Z0-9:_-]/g, '').slice(0, 80) || 'joined';
+  return sendEmail({
+    key: `community-accepted:${input.communityId}:${input.applicantId}:${cycle}:${input.mode}`,
+    to: recipient.email,
+    template: 'community_accepted',
+    rendered: communityAcceptedEmail({
+      name: recipient.name,
+      communityName: input.communityName,
+      mode: input.mode,
+      feeLabel: input.feeLabel || null,
       url: `${appUrl}/community/${input.communityId}`,
       appUrl,
     }),

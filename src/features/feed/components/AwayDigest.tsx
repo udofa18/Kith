@@ -4,12 +4,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Sparkles, X } from 'lucide-react';
 import { generateDigest } from '../../../services/geminiService';
 import { queryKeys } from '../../../lib/queryClient';
-import { fetchPostsSince } from '../api/sources';
-import { engagementOf } from '../ranking/score';
-import type { ViewerContext } from '../types';
+import { fetchPostsByAuthors, fetchPostsSince } from '../api/sources';
+import { fetchViewerContext } from '../api/viewer';
+import { engagementOf, scoreItem } from '../ranking/score';
+import { EMPTY_PREFERENCES, type FeedItem, type ViewerContext } from '../types';
 
 const AWAY_MS = 8 * 60 * 60 * 1000;
-const POOL = 60;
+const POOL = 200;
+const FOLLOWING_POOL = 100;
 const MAX_POSTS = 12;
 const MIN_POSTS = 3;
 
@@ -18,7 +20,8 @@ const sinceKey = (uid: string) => `kith:digest-since:${uid}`;
 const dismissKey = (uid: string, since: number) => `kith:digest-dismissed:${uid}:${since}`;
 
 /**
- * "While you were away": after 8+ hours away, an AI summary of the most engaged posts since the last visit.
+ * "While you were away": after 8+ hours away, an AI summary of posts since the last visit,
+ * ranked with the feed's affinity boost so followed creators outweigh global popularity.
  * Shows nothing if the viewer was away briefly, little happened, or the AI call fails.
  */
 export default function AwayDigest({ uid }: { uid: string }) {
@@ -43,12 +46,41 @@ export default function AwayDigest({ uid }: { uid: string }) {
     staleTime: Infinity,
     retry: false,
     queryFn: async () => {
-      const viewer = queryClient.getQueryData<ViewerContext>(queryKeys.feedViewer(uid));
-      const hidden = new Set([...(viewer?.blockedIds ?? []), ...(viewer?.preferences.mutedCreatorIds ?? [])]);
-      const top = (await fetchPostsSince(new Date(since), POOL))
-        .filter(p => p.data.authorUid !== uid && !hidden.has(p.data.authorUid) && engagementOf(p.data) > 0)
-        .sort((a, b) => engagementOf(b.data) - engagementOf(a.data))
-        .slice(0, MAX_POSTS);
+      const viewer = await queryClient.fetchQuery({
+        queryKey: queryKeys.feedViewer(uid),
+        queryFn: () => fetchViewerContext(uid),
+        staleTime: 1000 * 60 * 5,
+      }).catch((): ViewerContext => ({
+        uid, followingIds: new Set(), blockedIds: new Set(), interests: null, profile: null, preferences: EMPTY_PREFERENCES,
+      }));
+      const hidden = new Set([
+        ...viewer.blockedIds,
+        ...viewer.preferences.mutedCreatorIds,
+        ...viewer.preferences.hiddenItemIds,
+      ]);
+      const sinceDate = new Date(since);
+      const following = [...viewer.followingIds].filter(id => id !== uid);
+      // Mix posts from people you follow with globally popular posts; scoreItem ranks
+      // following > interest > discovery, the same as the For You feed.
+      const [popular, followed] = await Promise.all([
+        fetchPostsSince(sinceDate, POOL),
+        following.length
+          ? fetchPostsByAuthors(following, FOLLOWING_POOL, undefined, sinceDate).catch(err => {
+              console.warn('[digest] followed posts unavailable:', err);
+              return [] as FeedItem[];
+            })
+          : Promise.resolve([] as FeedItem[]),
+      ]);
+      const byId = new Map<string, FeedItem>();
+      for (const post of [...followed, ...popular]) {
+        if (post.data.authorUid === uid || hidden.has(post.data.authorUid) || engagementOf(post.data) <= 0) continue;
+        byId.set(post.id, post);
+      }
+      const top = [...byId.values()]
+        .map(item => ({ item, score: scoreItem(item, viewer).score }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, MAX_POSTS)
+        .map(({ item }) => item);
       if (top.length < MIN_POSTS) return null;
       const items = await generateDigest(top.map(p => ({
         id: p.id,
@@ -74,7 +106,7 @@ export default function AwayDigest({ uid }: { uid: string }) {
         <div>
           <h2 className="text-[15px] font-bold">While you were away</h2>
           <p className="text-xs text-black/50 dark:text-white/50 flex items-center gap-1">
-            <Sparkles size={11} /> Summarized with AI from popular posts
+            <Sparkles size={11} /> Summarized with AI from people you follow and popular posts
           </p>
         </div>
         <button onClick={dismiss} aria-label="Dismiss" className="p-1 -m-1 rounded-lg text-black/40 dark:text-white/40 hover:text-black dark:hover:text-white">

@@ -167,6 +167,7 @@ import {
   opsRecipients,
   quietHoursEndsAt,
   registerSignInContext,
+  sendCommunityAcceptedEmail,
   sendLifecycleEmail,
   sendNotificationEmail,
   supportRecipient,
@@ -186,6 +187,7 @@ import {
   handleEmailAccount,
   handleEmailArticle,
   handleEmailCampaign,
+  handleEmailCommunity,
   handleEmailEvent,
   handleEmailProduct,
   handleEmailReport,
@@ -204,6 +206,7 @@ import {
   backInStockEmail,
   boostExpiryEmail,
   boostReceiptEmail,
+  communityAcceptedEmail,
   dataExportReadyEmail,
   digestEmail,
   disputeEmail,
@@ -2343,5 +2346,199 @@ describe('Phase 3 scheduled jobs and ops alerts', () => {
     expect(quiet.status).toBe(200);
     sends = sentBodies();
     expect(sends).toHaveLength(1);
+  });
+});
+
+describe('community acceptance emails', () => {
+  it('renders accepted and approved-pending-payment copy with the branded layout', () => {
+    const accepted = communityAcceptedEmail({
+      name: 'Ada Lovelace',
+      communityName: 'Design <Circle>',
+      mode: 'accepted',
+      url: 'https://kith.test/community/comm-1',
+      appUrl: 'https://kith.test',
+    });
+    expect(accepted.subject).toBe("You're approved to join Design <Circle>");
+    expect(accepted.html).not.toContain('Design <Circle>');
+    expect(accepted.html).toContain('Design &lt;Circle&gt;');
+    expect(accepted.html).toContain('src="https://kith.test/logo.jpg"');
+    expect(accepted.text).toContain('Open community: https://kith.test/community/comm-1');
+
+    const pending = communityAcceptedEmail({
+      name: 'Ada Lovelace',
+      communityName: 'Design Circle',
+      mode: 'approved_pending_payment',
+      feeLabel: '₦2,500/month',
+      url: 'https://kith.test/community/comm-1',
+      appUrl: 'https://kith.test',
+    });
+    expect(pending.subject).toBe("You're approved to join Design Circle");
+    expect(pending.html).toContain('₦2,500/month');
+    expect(pending.text).toContain('Complete payment: https://kith.test/community/comm-1');
+  });
+
+  it('sends acceptance email to approved free members once, and rejects non-moderators', async () => {
+    seedUser('applicant-1', { display_name: 'Ada Lovelace' });
+    seedUser('owner-1', { display_name: 'Owner' });
+    seedUser('outsider-1', { display_name: 'Outsider' });
+    mocks.docs.set('communities/comm-1', {
+      name: 'Design Circle',
+      creatorId: 'owner-1',
+    });
+    mocks.docs.set('communities/comm-1/joinRequests/applicant-1', {
+      userId: 'applicant-1',
+      status: 'approved',
+      createdAt: { toMillis: () => 1767000000000 },
+    });
+    mocks.docs.set('communities/comm-1/members/applicant-1', {
+      userId: 'applicant-1',
+      role: 'member',
+      status: 'active',
+    });
+
+    mocks.caller.uid = 'outsider-1';
+    const forbidden = await handleEmailCommunity(
+      { communityId: 'comm-1', requestId: 'applicant-1' },
+      'Bearer token',
+    );
+    expect(forbidden.status).toBe(403);
+    expect(sentBodies()).toHaveLength(0);
+
+    mocks.caller.uid = 'owner-1';
+    const sent = await handleEmailCommunity(
+      { communityId: 'comm-1', requestId: 'applicant-1', applicantId: 'applicant-1' },
+      'Bearer token',
+    );
+    expect(sent).toMatchObject({
+      status: 200,
+      body: { ok: true, sent: true, skipped: null, mode: 'accepted' },
+    });
+    const sends = sentBodies();
+    expect(sends).toHaveLength(1);
+    expect(sends[0].key).toBe(
+      'community-accepted:comm-1:applicant-1:1767000000000:applicant-1:accepted',
+    );
+    expect(sends[0].body.to).toBe('applicant-1@example.com');
+    expect(sends[0].body.subject).toBe("You're approved to join Design Circle");
+    expect(sends[0].body.text).toContain(
+      'Open community: https://kith.test/community/comm-1',
+    );
+    expect(sends[0].body.html).toContain('src="https://kith.test/logo.jpg"');
+
+    const repeat = await handleEmailCommunity(
+      { communityId: 'comm-1', requestId: 'applicant-1' },
+      'Bearer token',
+    );
+    expect(repeat).toMatchObject({
+      status: 200,
+      body: { ok: true, sent: false, skipped: 'duplicate' },
+    });
+    expect(sentBodies()).toHaveLength(1);
+  });
+
+  it('sends approved-awaiting-payment copy for real-money communities and blocks pending requests', async () => {
+    seedUser('applicant-2', { display_name: 'Tunde' });
+    seedUser('admin-2', { display_name: 'Admin' });
+    mocks.docs.set('communities/comm-2', {
+      name: 'Founders',
+      creatorId: 'owner-2',
+      fee: { amount: 2500, currency: 'ngn', interval: 'month' },
+    });
+    mocks.docs.set('communities/comm-2/members/admin-2', {
+      userId: 'admin-2',
+      role: 'admin',
+    });
+    mocks.docs.set('communities/comm-2/joinRequests/applicant-2', {
+      userId: 'applicant-2',
+      status: 'approved',
+      createdAt: { _seconds: 1767000100 },
+    });
+
+    mocks.caller.uid = 'admin-2';
+    const result = await handleEmailCommunity(
+      { communityId: 'comm-2', requestId: 'applicant-2' },
+      'Bearer token',
+    );
+    expect(result).toMatchObject({
+      status: 200,
+      body: { ok: true, sent: true, mode: 'approved_pending_payment' },
+    });
+    const sends = sentBodies();
+    expect(sends).toHaveLength(1);
+    expect(sends[0].key).toBe(
+      'community-accepted:comm-2:applicant-2:1767000100:applicant-2:approved_pending_payment',
+    );
+    expect(sends[0].body.subject).toBe("You're approved to join Founders");
+    expect(sends[0].body.text).toContain('Joining fee: ₦2,500/month');
+    expect(sends[0].body.text).toContain(
+      'Complete payment: https://kith.test/community/comm-2',
+    );
+
+    mocks.docs.set('communities/comm-2/joinRequests/applicant-3', {
+      userId: 'applicant-3',
+      status: 'pending',
+      createdAt: { _seconds: 1767000200 },
+    });
+    seedUser('applicant-3');
+    const pending = await handleEmailCommunity(
+      { communityId: 'comm-2', requestId: 'applicant-3' },
+      'Bearer token',
+    );
+    expect(pending.status).toBe(409);
+    expect(sentBodies()).toHaveLength(1);
+
+    mocks.docs.set('communities/comm-3', {
+      name: 'Free Circle',
+      creatorId: 'owner-2',
+    });
+    mocks.docs.set('communities/comm-3/members/admin-2', {
+      userId: 'admin-2',
+      role: 'admin',
+    });
+    mocks.docs.set('communities/comm-3/joinRequests/applicant-4', {
+      userId: 'applicant-4',
+      status: 'approved',
+      createdAt: { _seconds: 1767000300 },
+    });
+    seedUser('applicant-4');
+    const inactive = await handleEmailCommunity(
+      { communityId: 'comm-3', requestId: 'applicant-4' },
+      'Bearer token',
+    );
+    expect(inactive.status).toBe(409);
+  });
+
+  it('sendCommunityAcceptedEmail respects missing recipients and Notix configuration', async () => {
+    seedUser('applicant-5', { display_name: 'Maya' });
+    const noMember = await sendCommunityAcceptedEmail({
+      communityId: 'comm-1',
+      communityName: 'Design Circle',
+      applicantId: 'missing-user',
+      mode: 'accepted',
+      cycleKey: 'cycle-1',
+    });
+    expect(noMember).toEqual({ ok: false, skipped: 'no_recipient' });
+
+    const sent = await sendCommunityAcceptedEmail({
+      communityId: 'comm-1',
+      communityName: 'Design Circle',
+      applicantId: 'applicant-5',
+      mode: 'accepted',
+      cycleKey: 'cycle-1',
+    });
+    expect(sent.ok).toBe(true);
+    expect(sentBodies()[0].key).toBe(
+      'community-accepted:comm-1:applicant-5:cycle-1:accepted',
+    );
+
+    delete process.env.NOTIX_API_KEY;
+    const off = await sendCommunityAcceptedEmail({
+      communityId: 'comm-1',
+      communityName: 'Design Circle',
+      applicantId: 'applicant-5',
+      mode: 'accepted',
+      cycleKey: 'cycle-2',
+    });
+    expect(off).toEqual({ ok: false, skipped: 'not_configured' });
   });
 });

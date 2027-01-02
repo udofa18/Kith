@@ -60,6 +60,28 @@ export function readImageDimensions(file: File): Promise<{ width: number; height
   });
 }
 
+/** Intrinsic dimensions of a video file, read from its metadata before uploading. */
+export function readVideoDimensions(file: File): Promise<{ width: number; height: number }> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    video.onloadedmetadata = () => {
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      URL.revokeObjectURL(url);
+      if (width > 0 && height > 0) resolve({ width, height });
+      else reject(new Error('That video could not be read.'));
+    };
+    video.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('That video could not be read. Try a different file.'));
+    };
+    video.src = url;
+  });
+}
+
 function recordToPostImage(
   record: FeedMediaRecord | null,
   originalUrl: string,

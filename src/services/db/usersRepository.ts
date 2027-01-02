@@ -7,6 +7,7 @@ import { recordXpEvent } from '../../lib/xp';
 import { getSupabase } from '../../supabase';
 import { dualWrite, dualRead } from './utils';
 import { firestoreUserToRow, supabaseUserToApp } from '../../lib/db-mappers';
+import { FREE_DAILY_GIFT_XP } from '../../lib/giftCatalog';
 import type { UserInterestsInput } from '../../lib/onboarding-topics';
 
 export const ONBOARDING_XP_BONUS = 250;
@@ -72,7 +73,7 @@ export class UsersRepository {
           xp: existing.xp ?? 100,
           totalSales: existing.totalSales ?? 0,
           totalImpressions: existing.totalImpressions ?? 0,
-          dailyGiftingRemaining: existing.dailyGiftingRemaining ?? 100,
+          dailyGiftingRemaining: existing.dailyGiftingRemaining ?? FREE_DAILY_GIFT_XP,
           lastGiftingReset: existing.lastGiftingReset ?? new Date().toISOString(),
           onboardingCompleted: existing.onboardingCompleted ?? false,
           username: existing.username || baseUsername.slice(0, 30) + Math.floor(Math.random() * 1000),
@@ -89,7 +90,7 @@ export class UsersRepository {
           providers,
           totalSales: 0,
           totalImpressions: 0,
-          dailyGiftingRemaining: 100,
+          dailyGiftingRemaining: FREE_DAILY_GIFT_XP,
           lastGiftingReset: new Date().toISOString(),
           createdAt: serverTimestamp(),
         };

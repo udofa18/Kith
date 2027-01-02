@@ -136,6 +136,31 @@ export function notifyEventUpdate(input: EventUpdateNoticeInput): Promise<EmailA
   });
 }
 
+export interface CommunityAcceptedNoticeInput {
+  communityId: string;
+  /** Join request document id (the applicant's uid in current clients). */
+  requestId: string;
+  /** Applicant uid; defaults to requestId when omitted. */
+  applicantId?: string;
+}
+
+/**
+ * Asks the server to send the acceptance / approved-awaiting-payment email after an admin
+ * approves a join request. The server verifies moderator access and the approved request.
+ */
+export function notifyCommunityAccepted(
+  input: CommunityAcceptedNoticeInput,
+): Promise<EmailApiResult<{ ok?: boolean; sent?: boolean; skipped?: string | null; error?: string }>> {
+  if (!auth.currentUser || !input.communityId || !input.requestId) {
+    return Promise.resolve({ ok: false, status: 0, data: null });
+  }
+  return postJson('/api/email/community', {
+    communityId: input.communityId,
+    requestId: input.requestId,
+    ...(input.applicantId ? { applicantId: input.applicantId } : {}),
+  });
+}
+
 export function notifyProductPriceDrop(input: { productId: string; oldPriceCents: number; revision?: string }): void {
   if (!auth.currentUser || !input.productId) return;
   void postJson('/api/email/product', {

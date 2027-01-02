@@ -22,12 +22,15 @@ import {
   createCheckout,
   getCheckoutOptions,
   getOrderStatus,
+  getCheckoutSession,
+  restartBachsCheckout,
   getLoveContributionStatus,
   cancelCommunityMembership,
   cancelPlatformSubscription,
   getMyPremium,
   reconcilePlatformSubscriptions,
   handlePaystackWebhook,
+  handleBachsWebhook,
   handleStripeWebhook,
   startConnectOnboarding,
   getConnectStatus,
@@ -64,6 +67,7 @@ import {
   handleEmailAccount,
   handleEmailArticle,
   handleEmailCampaign,
+  handleEmailCommunity,
   handleEmailEvent,
   handleEmailNotify,
   handleEmailProduct,
@@ -133,6 +137,15 @@ export function createApiApp() {
     const { status, body } = await handlePaystackWebhook(req.body as Buffer, {
       paystackSignature: Array.isArray(current) ? current[0] : current,
       legacySignature: Array.isArray(legacy) ? legacy[0] : legacy,
+    });
+    res.status(status).json(body);
+  });
+
+  app.post('/api/payments/bachs-webhook', express.raw({ type: '*/*' }), async (req, res) => {
+    const { status, body } = await handleBachsWebhook(req.body as Buffer, {
+      signatureV2: req.headers['x-bachs-signature-v2'],
+      signature: req.headers['x-bachs-signature'],
+      timestamp: req.headers['x-bachs-timestamp'],
     });
     res.status(status).json(body);
   });
@@ -299,6 +312,10 @@ export function createApiApp() {
     const { status, body } = await handleEmailEvent(req.body ?? {}, req.headers.authorization);
     res.status(status).json(body);
   });
+  app.post('/api/email/community', async (req, res) => {
+    const { status, body } = await handleEmailCommunity(req.body ?? {}, req.headers.authorization);
+    res.status(status).json(body);
+  });
   app.post('/api/email/product', async (req, res) => {
     const { status, body } = await handleEmailProduct(req.body ?? {}, req.headers.authorization);
     res.status(status).json(body);
@@ -442,6 +459,20 @@ export function createApiApp() {
   app.get('/api/payments/order', async (req, res) => {
     const id = typeof req.query.id === 'string' ? req.query.id : '';
     const { status, body } = await getOrderStatus(id, req.headers.authorization);
+    res.status(status).json(body);
+  });
+  app.get('/api/payments/checkout-session', async (req, res) => {
+    const orderId = typeof req.query.orderId === 'string' ? req.query.orderId : '';
+    const checkoutId = typeof req.query.checkoutId === 'string' ? req.query.checkoutId : undefined;
+    const token = typeof req.query.token === 'string' ? req.query.token : undefined;
+    const { status, body } = await getCheckoutSession(
+      { orderId, checkoutId, token },
+      req.headers.authorization,
+    );
+    res.status(status).json(body);
+  });
+  app.post('/api/payments/checkout-session', async (req, res) => {
+    const { status, body } = await restartBachsCheckout(req.body ?? {}, req.headers.authorization);
     res.status(status).json(body);
   });
 

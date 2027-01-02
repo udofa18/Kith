@@ -193,7 +193,7 @@ export default function StudioOrders() {
             const open = expanded === order.id;
             const refundable =
               (order.status === 'paid' || order.status === 'partially_refunded') &&
-              order.provider === 'paystack';
+              (order.provider === 'paystack' || order.provider === 'bachs');
             const itemRemaining = order.items.reduce((sum, item) => sum + remainingFor(item), 0);
             return (
               <li key={order.id} className="overflow-hidden rounded-card border border-border bg-surface shadow-soft">
@@ -343,8 +343,8 @@ export default function StudioOrders() {
       )}
 
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        Refunds go back to the buyer through Paystack. Your share is debited from the available
-        balance, and a full refund revokes access to that listing.
+        Refunds go back to the buyer through their payment provider. Your share is debited from the
+        available balance, and a full refund revokes access to that listing.
       </p>
 
       <RefundDialog

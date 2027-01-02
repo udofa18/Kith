@@ -517,8 +517,8 @@ export default function CreateEventModal({ isOpen, onClose, communityId, eventId
               </div>
               <p className="text-xs text-black/50 dark:text-white/50">
                 {form.currency === 'NGN'
-                  ? 'Charged in naira with Paystack. Prices are never converted from USD.'
-                  : 'Charged in US dollars with Paystack. Prices are never converted from NGN.'}
+                  ? 'Charged in naira at checkout. Prices are never converted from USD.'
+                  : 'Charged in US dollars at checkout. Prices are never converted from NGN.'}
               </p>
             </div>
           )}

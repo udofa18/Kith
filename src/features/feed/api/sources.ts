@@ -84,13 +84,14 @@ export async function fetchRecent(type: SourceType, count: number, cursor?: Sour
   };
 }
 
-/** Public and followers-only posts by any of `authorIds`, newest first, strictly older than `before`. */
-export async function fetchPostsByAuthors(authorIds: string[], count: number, before?: string): Promise<FeedItem[]> {
+/** Public and followers-only posts by any of `authorIds`, newest first, strictly older than `before` and (optionally) at/after `since`. */
+export async function fetchPostsByAuthors(authorIds: string[], count: number, before?: string, since?: Date): Promise<FeedItem[]> {
   if (authorIds.length === 0) return [];
 
   if (shouldReadCollectionFromSupabase('posts')) {
     let q = getSupabase().from('posts').select('*').in('author_uid', authorIds).in('visibility', ['public', 'followers']);
     if (before) q = q.lt('created_at', before);
+    if (since) q = q.gte('created_at', since.toISOString());
     const { data, error } = await q.order('created_at', { ascending: false }).limit(count);
     if (error) throw error;
     return ((data || []) as Record<string, unknown>[]).map(row => fromSupabaseRow('post', row));
@@ -104,6 +105,7 @@ export async function fetchPostsByAuthors(authorIds: string[], count: number, be
     where('authorUid', 'in', chunk),
     where('visibility', 'in', ['public', 'followers']),
     ...(before ? [where('createdAt', '<', Timestamp.fromDate(new Date(before)))] : []),
+    ...(since ? [where('createdAt', '>=', Timestamp.fromDate(since))] : []),
     orderBy('createdAt', 'desc'),
     limit(count),
   ))));

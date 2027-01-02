@@ -7,6 +7,15 @@ const mocks = vi.hoisted(() => ({
   firestoreAdmin: vi.fn(),
   initializeTransaction: vi.fn(),
   verifyTransaction: vi.fn(),
+  bachsCreateCheckoutSession: vi.fn(),
+  bachsRetrieveCheckoutSession: vi.fn(),
+  bachsCreateAccount: vi.fn(),
+  bachsCreateAccountLink: vi.fn(),
+  bachsRetrieveAccount: vi.fn(),
+  bachsListPayoutDestinations: vi.fn(),
+  bachsCreatePayout: vi.fn(),
+  bachsCreateTransfer: vi.fn(),
+  bachsCreateRefund: vi.fn(),
 }));
 
 vi.mock('../api/_lib/supabaseAdmin.js', () => ({ supabaseAdmin: mocks.supabaseAdmin }));
@@ -21,6 +30,21 @@ vi.mock('../api/_lib/paystack.js', async importOriginal => {
     ...actual,
     initializeTransaction: mocks.initializeTransaction,
     verifyTransaction: mocks.verifyTransaction,
+  };
+});
+vi.mock('../api/_lib/bachs.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../api/_lib/bachs.js')>();
+  return {
+    ...actual,
+    createCheckoutSession: mocks.bachsCreateCheckoutSession,
+    retrieveCheckoutSession: mocks.bachsRetrieveCheckoutSession,
+    createAccount: mocks.bachsCreateAccount,
+    createAccountLink: mocks.bachsCreateAccountLink,
+    retrieveAccount: mocks.bachsRetrieveAccount,
+    listPayoutDestinations: mocks.bachsListPayoutDestinations,
+    createPayout: mocks.bachsCreatePayout,
+    createTransfer: mocks.bachsCreateTransfer,
+    createRefund: mocks.bachsCreateRefund,
   };
 });
 
@@ -40,6 +64,7 @@ function fakeDb(state: { inserts: Insert[]; updates: Array<{ table: string; row:
       query.select = () => query;
       query.eq = () => query;
       query.order = () => query;
+      query.limit = () => query;
       query.maybeSingle = async () => {
         if (table === 'products') return { data: state.product, error: null };
         if (table === 'creator_accounts') return { data: { provider: 'stripe', payouts_enabled: true }, error: null };
@@ -139,6 +164,26 @@ describe('payment engine', () => {
       reference: input.reference,
     }));
     mocks.verifyTransaction.mockReset();
+
+    for (const fn of [
+      mocks.bachsCreateCheckoutSession,
+      mocks.bachsRetrieveCheckoutSession,
+      mocks.bachsCreateAccount,
+      mocks.bachsCreateAccountLink,
+      mocks.bachsRetrieveAccount,
+      mocks.bachsListPayoutDestinations,
+      mocks.bachsCreatePayout,
+      mocks.bachsCreateTransfer,
+      mocks.bachsCreateRefund,
+    ]) {
+      fn.mockReset();
+    }
+    mocks.bachsCreateAccount.mockResolvedValue({
+      id: 'acct_seller_1',
+      country: 'NG',
+      capabilities: { payouts: { status: 'pending', requested: true } },
+    });
+    mocks.bachsListPayoutDestinations.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -762,6 +807,257 @@ describe('payment engine', () => {
 
     const ledger = state.inserts.find((i: Insert) => i.table === 'creator_ledger')?.row;
     expect(ledger).toMatchObject({ creator_id: SELLER, amount_cents: 100_000, order_id: ORDER_ID });
+  });
+
+  it('creates an embedded Bachs checkout with a destination split and no redirect', async () => {
+    vi.stubEnv('BACHS_API_KEY', 'sk_sandbox_test');
+    vi.stubEnv('BACHS_WEBHOOK_SECRET', 'whsec_bachs_test');
+    vi.stubEnv('APP_URL', 'https://test.example');
+    mocks.bachsCreateCheckoutSession.mockResolvedValue({
+      checkout_id: 'chk_test_1',
+      status: 'open',
+      client_secret: 'cs_test_1',
+      expires_at: '2030-01-01T00:00:00.000Z',
+    });
+
+    const { createCheckout } = await import('../api/_lib/payments.js');
+    const result = await createCheckout(
+      { kind: 'product', targetId: 'product-1', provider: 'bachs' },
+      'Bearer token',
+    );
+
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      provider: 'bachs',
+      orderId: expect.any(String),
+      currency: 'NGN',
+      amountMinor: 500_000,
+      returnPath: '/library',
+      checkoutId: 'chk_test_1',
+      clientSecret: 'cs_test_1',
+      checkoutOrigin: 'https://sandbox-checkout.bachs.io',
+      expiresAt: '2030-01-01T00:00:00.000Z',
+    });
+    expect((result.body as any).authorizationUrl).toBeUndefined();
+
+    const order = state.inserts.find((i: Insert) => i.table === 'orders')?.row;
+    expect(order).toMatchObject({
+      buyer_id: BUYER,
+      status: 'pending',
+      provider: 'bachs',
+      total_cents: 500_000,
+      fee_cents: 50_000,
+      seller_cents: 450_000,
+    });
+
+    // Kith creates the seller's connected account (platform loses collector, no dashboard) and
+    // keeps the commission as an explicit platform_fee on the destination charge.
+    expect(mocks.bachsCreateAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ country: 'NG', entityType: 'individual' }),
+    );
+    expect(mocks.bachsCreateCheckoutSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amountMinor: 500_000,
+        currency: 'NGN',
+        reference: `${order.id}-1`,
+        successUrl: `https://test.example/checkout/${order.id}`,
+        metadata: expect.objectContaining({ orderId: order.id, provider: 'bachs' }),
+        paymentMethodTypes: ['NGN_CARD', 'NGN_BANK_TRANSFER', 'NGN_OPAY'],
+        destination: { accountId: 'acct_seller_1', sellerAmountMinor: 450_000 },
+        platformFeeMinor: 50_000,
+      }),
+    );
+
+    const session = state.inserts.find((i: Insert) => i.table === 'bachs_checkout_sessions')?.row;
+    expect(session).toMatchObject({
+      order_id: order.id,
+      attempt: 1,
+      reference: `${order.id}-1`,
+      checkout_id: 'chk_test_1',
+      client_secret: 'cs_test_1',
+      status: 'open',
+      currency: 'NGN',
+      amount_minor: 500_000,
+      expires_at: '2030-01-01T00:00:00.000Z',
+    });
+    expect(state.updates).toContainEqual({
+      table: 'orders',
+      row: expect.objectContaining({ provider_checkout_id: 'chk_test_1', provider_reference: `${order.id}-1` }),
+    });
+  });
+
+  it('refuses Bachs checkout when APP_URL is localhost', async () => {
+    vi.stubEnv('BACHS_API_KEY', 'sk_sandbox_test');
+    vi.stubEnv('APP_URL', 'http://localhost:3000');
+
+    const { createCheckout } = await import('../api/_lib/payments.js');
+    const result = await createCheckout(
+      { kind: 'product', targetId: 'product-1', provider: 'bachs' },
+      'Bearer token',
+    );
+
+    expect(result.status).toBe(503);
+    expect(String(result.body.error)).toMatch(/localhost/i);
+    expect(mocks.bachsCreateCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it('fulfils a Bachs order from a signed V2 checkout.completed webhook and ignores replays', async () => {
+    vi.stubEnv('BACHS_API_KEY', 'sk_sandbox_test');
+    vi.stubEnv('BACHS_WEBHOOK_SECRET', 'whsec_bachs_test');
+    vi.stubEnv('APP_URL', 'https://test.example');
+    state.order = {
+      id: ORDER_ID,
+      buyer_id: BUYER,
+      status: 'pending',
+      provider: 'bachs',
+      total_cents: 900,
+      currency: 'NGN',
+      metadata: { orderId: ORDER_ID, buyerId: BUYER, tierId: 'feed_3d' },
+      kind: 'event_boost',
+      target_id: 'event-1',
+      seller_id: null,
+      seller_cents: 0,
+      fee_cents: 0,
+      funds_held: false,
+      provider_checkout_id: 'chk_evt_1',
+    };
+    mocks.bachsRetrieveCheckoutSession.mockResolvedValue({
+      checkout_id: 'chk_evt_1',
+      status: 'completed',
+      payment_status: 'paid',
+      amount: '9.00',
+      currency: 'NGN',
+      metadata: { orderId: ORDER_ID },
+      charge: {
+        payment_id: 'ch_evt_1',
+        status: 'succeeded',
+        amount: '9.00',
+        currency: 'NGN',
+        fees: { amount: '0.14', currency: 'NGN' },
+      },
+    });
+
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        id: 'evt_checkout_completed_1',
+        type: 'checkout.completed',
+        data: {
+          checkout_id: 'chk_evt_1',
+          payment_status: 'paid',
+          metadata: { orderId: ORDER_ID },
+        },
+      }),
+    );
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = crypto
+      .createHmac('sha256', 'whsec_bachs_test')
+      .update(`${timestamp}.`)
+      .update(rawBody)
+      .digest('hex');
+
+    const { handleBachsWebhook } = await import('../api/_lib/payments.js');
+    const result = await handleBachsWebhook(rawBody, {
+      signatureV2: `t=${timestamp},v1=${signature}`,
+    });
+
+    expect(result.status).toBe(200);
+    // The webhook is only a trigger: the session is re-fetched from Bachs before fulfilment.
+    expect(mocks.bachsRetrieveCheckoutSession).toHaveBeenCalledWith('chk_evt_1');
+    expect(state.updates).toContainEqual({
+      table: 'orders',
+      row: expect.objectContaining({
+        status: 'paid',
+        provider_transaction_id: 'ch_evt_1',
+        provider_charge_id: 'ch_evt_1',
+        processing_fee_minor: 14,
+      }),
+    });
+    expect(state.inserts).toContainEqual({
+      table: 'payment_events',
+      row: expect.objectContaining({
+        id: 'bachs:evt_checkout_completed_1',
+        provider: 'bachs',
+        type: 'checkout.completed',
+        order_id: ORDER_ID,
+      }),
+    });
+    expect(state.order.status).toBe('paid');
+
+    // Replaying the same event id must not claim the order a second time.
+    const replay = await handleBachsWebhook(rawBody, { signatureV2: `t=${timestamp},v1=${signature}` });
+    expect(replay.status).toBe(200);
+    expect(
+      state.updates.filter(
+        (u: { table: string; row: any }) => u.table === 'orders' && u.row.status === 'paid',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('does not fulfil when Bachs still reports the session unpaid, even if the webhook claims paid', async () => {
+    vi.stubEnv('BACHS_API_KEY', 'sk_sandbox_test');
+    vi.stubEnv('BACHS_WEBHOOK_SECRET', 'whsec_bachs_test');
+    state.order = {
+      id: ORDER_ID,
+      buyer_id: BUYER,
+      status: 'pending',
+      provider: 'bachs',
+      total_cents: 900,
+      currency: 'NGN',
+      metadata: { orderId: ORDER_ID, buyerId: BUYER },
+      kind: 'event_boost',
+      target_id: 'event-1',
+      seller_id: null,
+      seller_cents: 0,
+      fee_cents: 0,
+      funds_held: false,
+      provider_checkout_id: 'chk_unpaid_1',
+    };
+    mocks.bachsRetrieveCheckoutSession.mockResolvedValue({
+      checkout_id: 'chk_unpaid_1',
+      status: 'open',
+      amount: '9.00',
+      currency: 'NGN',
+      metadata: { orderId: ORDER_ID },
+      charge: { payment_id: 'ch_unpaid_1', status: 'pending' },
+    });
+
+    const rawBody = Buffer.from(
+      JSON.stringify({
+        id: 'evt_checkout_completed_unpaid',
+        type: 'checkout.completed',
+        data: { checkout_id: 'chk_unpaid_1', payment_status: 'paid' },
+      }),
+    );
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = crypto
+      .createHmac('sha256', 'whsec_bachs_test')
+      .update(`${timestamp}.`)
+      .update(rawBody)
+      .digest('hex');
+
+    const { handleBachsWebhook } = await import('../api/_lib/payments.js');
+    const result = await handleBachsWebhook(rawBody, { signatureV2: `t=${timestamp},v1=${signature}` });
+
+    expect(result.status).toBe(200);
+    expect(state.order.status).toBe('pending');
+    expect(
+      state.updates.some((u: { table: string; row: any }) => u.table === 'orders' && u.row.status === 'paid'),
+    ).toBe(false);
+  });
+
+  it('rejects a Bachs webhook with a bad signature before touching the database', async () => {
+    vi.stubEnv('BACHS_API_KEY', 'sk_sandbox_test');
+    vi.stubEnv('BACHS_WEBHOOK_SECRET', 'whsec_bachs_test');
+    const rawBody = Buffer.from(JSON.stringify({ id: 'evt_bad', type: 'checkout.completed', data: {} }));
+
+    const { handleBachsWebhook } = await import('../api/_lib/payments.js');
+    const result = await handleBachsWebhook(rawBody, {
+      signatureV2: `t=${Math.floor(Date.now() / 1000)},v1=${'0'.repeat(64)}`,
+    });
+
+    expect(result.status).toBe(401);
+    expect(state.inserts).toHaveLength(0);
+    expect(mocks.bachsRetrieveCheckoutSession).not.toHaveBeenCalled();
   });
 });
 

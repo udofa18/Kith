@@ -101,6 +101,8 @@ All other Phase 3 endpoints reuse existing entrypoints (no new serverless functi
 - `/api/email/support` — Help page support request: stores `support_messages/{id}`, emails the
   member an acknowledgement and forwards to `SUPPORT_EMAIL`.
 - `/api/email/event` — host/admin event updated/rescheduled/cancelled notices to registrations.
+- `/api/email/community` — community moderator/admin join-request acceptance email to the
+  applicant (verified server-side against the approved request and membership/payment state).
 - `/api/email/product` — creator/admin price-drop and back-in-stock notices to prior buyers.
 - `/api/email/article` — author first-publish notice to followers.
 - `/api/email/campaign` — admin-only lifecycle/newsletter/re-engagement sends.

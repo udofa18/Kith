@@ -48,7 +48,7 @@ export default function JoiningFeeSettings({ communityId, community }: { communi
       <Card title="How it works">
         <ul className="space-y-2 text-sm text-foreground/70 list-disc pl-5">
           <li>{needsApproval ? 'Because people request to join, they pay when you approve them. Real-money members pay from their own account after approval.' : 'The fee is taken when someone joins.'}</li>
-          <li>XP fees are one-time and go straight to you. Real-money fees are collected by Paystack and credited to your Kith balance, less the platform fee.</li>
+          <li>XP fees are one-time and go straight to you. Real-money fees are collected at checkout and credited to your Kith balance, less the platform fee.</li>
           <li>Monthly fees renew automatically every month. Leaving the community stops future payments. If a renewal fails, access pauses until the payment succeeds.</li>
           <li>The fee goes to you, the community owner. You aren't charged to join your own community.</li>
           <li>Members who are already in aren't charged again, and changing the fee later doesn't refund anyone or change an existing subscription.</li>

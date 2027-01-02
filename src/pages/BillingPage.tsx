@@ -31,6 +31,7 @@ import {
   getMyPremium,
   getOrderStatus,
   getReceipt,
+  checkoutUrlFor,
   startPremiumCheckout,
   type CheckoutCurrency,
   type MembershipReceipt,
@@ -293,8 +294,9 @@ export default function BillingPage() {
     setBusyPremium(true);
     try {
       const result = await startPremiumCheckout(plan.id);
-      if (result.authorizationUrl) {
-        window.location.href = result.authorizationUrl;
+      const destination = checkoutUrlFor(result);
+      if (destination) {
+        window.location.href = destination;
         return;
       }
       toast.success('Kith Premium is active.');

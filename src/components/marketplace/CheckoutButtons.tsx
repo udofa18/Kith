@@ -10,6 +10,7 @@ import {
   CheckoutOptions,
   PaymentError,
   PaymentProviderId,
+  checkoutUrlFor,
   formatPrice,
   getCheckoutOptions,
   startCheckout,
@@ -113,8 +114,9 @@ export default function CheckoutButtons({
         navigate(freeRedirect ? freeRedirect(result.orderId) : `/library?order=${result.orderId}`);
         return;
       }
-      if (!result.authorizationUrl) throw new Error('Checkout could not start. Please try again.');
-      window.location.href = result.authorizationUrl;
+      const destination = checkoutUrlFor(result);
+      if (!destination) throw new Error('Checkout could not start. Please try again.');
+      window.location.assign(destination);
     } catch (e) {
       if (e instanceof PaymentError && e.status === 409) {
         navigate('/library');
@@ -204,7 +206,7 @@ export default function CheckoutButtons({
       {options && !options.free && (options.comingSoonProviders?.length ?? 0) > 0 ? (
         <p className="text-[11px] leading-relaxed text-muted-foreground">
           {options.comingSoonProviders.map(provider => provider.label).join(', ')} checkout is coming
-          soon. Paystack is available now.
+          soon.
         </p>
       ) : null}
     </div>

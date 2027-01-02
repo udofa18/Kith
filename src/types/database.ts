@@ -34,6 +34,8 @@ export interface Database {
           badges: string[] | null;
           daily_gifting_remaining: number | null;
           last_gifting_reset: string | null;
+          is_premium: boolean;
+          premium_until_ms: number | null;
           providers: string[] | null;
           role: string | null;
           settings: Json | null;
@@ -390,6 +392,54 @@ export interface Database {
         };
         Update: Partial<Database['public']['Tables']['conversation_messages']['Row']>;
       };
+      gift_catalog: {
+        Row: {
+          slug: string;
+          name: string;
+          xp: number;
+          collection: string;
+          tier: string;
+          premium_only: boolean;
+          sort_order: number;
+          active: boolean;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: Partial<Database['public']['Tables']['gift_catalog']['Row']> & {
+          slug: string;
+          name: string;
+          xp: number;
+          collection: string;
+          tier: string;
+        };
+        Update: Partial<Database['public']['Tables']['gift_catalog']['Row']>;
+      };
+      gift_sends: {
+        Row: {
+          id: string;
+          gift_slug: string | null;
+          gift_name: string;
+          xp: number;
+          sender_id: string;
+          receiver_id: string;
+          host_id: string | null;
+          host_share: number;
+          recipient_net: number;
+          context: string;
+          event_id: string | null;
+          sender_name: string | null;
+          recipient_name: string | null;
+          created_at: string;
+        };
+        Insert: Partial<Database['public']['Tables']['gift_sends']['Row']> & {
+          id: string;
+          gift_name: string;
+          xp: number;
+          sender_id: string;
+          receiver_id: string;
+        };
+        Update: Partial<Database['public']['Tables']['gift_sends']['Row']>;
+      };
     };
     Functions: {
       gift_xp: {
@@ -397,7 +447,15 @@ export interface Database {
         Returns: Json;
       };
       live_gift_xp: {
-        Args: { p_receiver_id: string; p_amount: number; p_host_id?: string | null };
+        Args: {
+          p_receiver_id: string;
+          p_amount: number;
+          p_host_id?: string | null;
+          p_gift_slug?: string | null;
+          p_sender_name?: string | null;
+          p_recipient_name?: string | null;
+          p_event_id?: string | null;
+        };
         Returns: Json;
       };
       is_admin: { Args: Record<string, never>; Returns: boolean };

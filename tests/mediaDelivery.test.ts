@@ -136,7 +136,7 @@ describe('FeedImage', () => {
     expect(legacy).toContain('aspect-ratio');
   });
 
-  it('fills the post width for single images and videos instead of letterboxing them', () => {
+  it('caps single media by aspect ratio on wider viewports instead of letterboxing it', () => {
     const single = renderToStaticMarkup(
       createElement(PostMedia, {
         media: [image],
@@ -145,9 +145,47 @@ describe('FeedImage', () => {
       }),
     );
     expect(single).toContain('w-full');
-    expect(single).toContain('aspect-ratio');
+    expect(single).toContain('--single-media-ratio:2');
+    expect(single).toContain('--single-media-max-height:510px');
+    expect(single).toContain('aspect-ratio:2');
+    expect(single).toContain(
+      'min-[512px]:max-w-[calc(var(--single-media-max-height)*var(--single-media-ratio))]',
+    );
     expect(single).not.toContain('max-h-[560px]');
+  });
 
+  it('applies the desktop height cap to a 9:16 portrait item through the width', () => {
+    const portrait = {
+      ...image,
+      width: 1080,
+      height: 1920,
+      aspectRatio: 1080 / 1920,
+    };
+    const markup = renderToStaticMarkup(
+      createElement(PostMedia, {
+        media: [portrait],
+        active: false,
+        onOpenImage: () => undefined,
+      }),
+    );
+    // 510px * (1080 / 1920) = 286.875px max width, matching X.
+    expect(markup).toContain('--single-media-ratio:0.5625');
+    expect(markup).toContain('aspect-ratio:0.5625');
+    expect(markup).toContain('--single-media-max-height:510px');
+
+    const embedded = renderToStaticMarkup(
+      createElement(PostMedia, {
+        media: [portrait],
+        active: false,
+        onOpenImage: () => undefined,
+        embedded: true,
+      }),
+    );
+    expect(embedded).toContain('--single-media-max-height:320px');
+    expect(embedded).toContain('rounded-xl');
+  });
+
+  it('sizes a single video wrapper by its ratio and lets the video fill it', () => {
     const video = renderToStaticMarkup(
       createElement(PostMedia, {
         media: [{ type: 'video', url: 'https://cdn.example.com/clip.mp4' }],
@@ -156,10 +194,33 @@ describe('FeedImage', () => {
       }),
     );
     expect(video).toContain('<video');
-    expect(video).toContain('w-full');
-    expect(video).toContain('object-contain');
-    expect(video).toContain('aspect-ratio');
+    expect(video).toContain('--single-media-ratio:1.7777777777777777');
+    expect(video).toContain('--single-media-max-height:510px');
+    expect(video).toContain('aspect-ratio:1.7777777777777777');
+    expect(video).toContain('h-full w-full bg-black object-contain');
     expect(video).not.toContain('max-h-[560px]');
+  });
+
+  it('sizes a video from persisted dimensions and keeps its loading state inside the box', () => {
+    const markup = renderToStaticMarkup(
+      createElement(PostMedia, {
+        media: [{
+          type: 'video',
+          url: 'https://cdn.example.com/portrait.mp4',
+          width: 1080,
+          height: 1920,
+          aspectRatio: 1080 / 1920,
+        }],
+        active: false,
+        onOpenImage: () => undefined,
+      }),
+    );
+    expect(markup).toContain('--single-media-ratio:0.5625');
+    expect(markup).toContain('--single-media-max-height:510px');
+    expect(markup).toContain('aspect-ratio:0.5625');
+    expect(markup).toContain('role="status"');
+    expect(markup).toContain('aria-label="Loading video"');
+    expect(markup).toContain('Loading video…');
   });
 
   it('renders multi-image galleries in attachment order', () => {

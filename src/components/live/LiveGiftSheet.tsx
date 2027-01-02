@@ -1,15 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
-import { AlertCircle, Check, Gift, Loader2, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { AlertCircle, Check, Gift, Loader2, Lock, X } from 'lucide-react';
 import { useParticipants } from '@livekit/components-react';
 import { auth } from '../../firebase';
 import { usersRepository } from '../../services/db/usersRepository';
 import { createNotification } from '../../lib/notifications';
+import { isPremiumUserActive } from '../../lib/liveRoomLimits';
+import {
+  COLLECTIBLE_GIFTS,
+  GIFT_COLLECTIONS,
+  collectibleBySlug,
+  collectiblesInCollection,
+  dailyGiftAllowance,
+  effectiveDailyRemaining,
+  giftLockedReason,
+  type GiftTabId,
+} from '../../lib/giftCatalog';
 import {
   LIVE_GIFTS,
   hostShareFor,
   sendLiveGift,
-  type LiveGift,
   type LiveGiftAnnouncement,
 } from '../../lib/liveGifts';
 
@@ -40,17 +51,24 @@ function metadataOf(metadata?: string): Record<string, any> {
 /**
  * XP-only gift picker for live rooms.
  *
+ * Collections: classic emoji Charms (legacy 5–20 XP), Kith Heirlooms
+ * (200–1,000 XP) and Kith Legends (1,500–10,000 XP, Premium senders only).
  * The sender pays the gift's cost once. The selected recipient receives the
- * gift minus the host's 20% cut; when the recipient is the host they receive the
- * full amount. Guests without an account are not listed because they cannot
- * receive XP.
+ * gift minus the host's 10% cut when the recipient is not the host; when the
+ * recipient is the host they receive the full amount. Guests without an
+ * account are not listed because they cannot receive XP.
  */
 export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent }: LiveGiftSheetProps) {
   const participants = useParticipants();
+  const reduceMotion = useReducedMotion() === true;
   const [selectedIdentity, setSelectedIdentity] = useState<string | null>(null);
-  const [selectedGift, setSelectedGift] = useState<LiveGift>(LIVE_GIFTS[0]);
+  const [tab, setTab] = useState<GiftTabId>('heirlooms');
+  const [selectedCharmId, setSelectedCharmId] = useState(LIVE_GIFTS[0].id);
+  const [selectedSlug, setSelectedSlug] = useState(COLLECTIBLE_GIFTS[0].slug);
+  const [profile, setProfile] = useState<Record<string, any> | null>(null);
   const [balance, setBalance] = useState<number | null>(null);
   const [dailyRemaining, setDailyRemaining] = useState<number | null>(null);
+  const [dailyAllowance, setDailyAllowance] = useState(1_000);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [sentMessage, setSentMessage] = useState('');
@@ -76,6 +94,18 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
   }, [participants, hostId]);
 
   const selected = recipients.find(item => item.identity === selectedIdentity) || recipients[0];
+  const premium = isPremiumUserActive(profile);
+
+  const selectedCharm = LIVE_GIFTS.find(item => item.id === selectedCharmId) ?? LIVE_GIFTS[0];
+  const tabCollectibles = tab === 'charms' ? COLLECTIBLE_GIFTS : collectiblesInCollection(tab);
+  const selectedCollectible =
+    tab === 'charms'
+      ? COLLECTIBLE_GIFTS[0]
+      : tabCollectibles.find(item => item.slug === selectedSlug) ?? tabCollectibles[0];
+  const isCollectible = tab !== 'charms';
+  const giftName = isCollectible ? selectedCollectible.name : selectedCharm.name;
+  const cost = isCollectible ? selectedCollectible.xp : selectedCharm.cost;
+  const lockReason = isCollectible ? giftLockedReason(selectedCollectible, premium) : null;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -88,15 +118,26 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
     const uid = auth.currentUser?.uid;
     if (!uid) {
       setBalance(0);
+      setProfile(null);
+      setDailyRemaining(null);
       return;
     }
     let cancelled = false;
     usersRepository
       .getById(uid)
       .then(data => {
-        if (cancelled || !data) return;
+        if (cancelled) return;
+        if (!data) {
+          setBalance(0);
+          setProfile(null);
+          setDailyRemaining(null);
+          return;
+        }
+        setProfile(data);
+        const isPremiumNow = isPremiumUserActive(data);
+        setDailyAllowance(dailyGiftAllowance(isPremiumNow));
         setBalance((data.xp as number) ?? 0);
-        setDailyRemaining((data.dailyGiftingRemaining as number) ?? 100);
+        setDailyRemaining(effectiveDailyRemaining(data));
       })
       .catch(() => undefined);
     return () => {
@@ -120,13 +161,25 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
     [],
   );
 
+  const selectTab = (next: GiftTabId) => {
+    setTab(next);
+    setError('');
+    if (next !== 'charms') {
+      const current = collectibleBySlug(selectedSlug);
+      if (!current || current.collection !== next) {
+        const first = collectiblesInCollection(next)[0];
+        if (first) setSelectedSlug(first.slug);
+      }
+    }
+  };
+
   const hostShare = selected
-    ? hostShareFor(selectedGift.cost, hostId, auth.currentUser?.uid, selected.identity)
+    ? hostShareFor(cost, hostId, auth.currentUser?.uid, selected.identity)
     : 0;
-  const recipientNet = selectedGift.cost - hostShare;
-  const insufficient = balance !== null && balance < selectedGift.cost;
-  const capped = dailyRemaining !== null && dailyRemaining < selectedGift.cost;
-  const canSend = !!selected && !loading && !insufficient && !capped;
+  const recipientNet = cost - hostShare;
+  const insufficient = balance !== null && balance < cost;
+  const capped = dailyRemaining !== null && dailyRemaining < cost;
+  const canSend = !!selected && !loading && !lockReason && !insufficient && !capped;
 
   const sender = useMemo(() => {
     const local = participants.find(participant => participant.identity === auth.currentUser?.uid);
@@ -141,6 +194,10 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
     const uid = auth.currentUser?.uid;
     if (!uid || !selected) {
       setError('Choose someone to gift');
+      return;
+    }
+    if (lockReason) {
+      setError(lockReason);
       return;
     }
     if (insufficient) {
@@ -159,22 +216,32 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
         senderId: uid,
         recipientId: selected.identity,
         hostId,
-        amount: selectedGift.cost,
+        amount: cost,
         eventId,
+        ...(isCollectible ? { giftSlug: selectedCollectible.slug } : {}),
+        senderName: sender.name,
+        recipientName: selected.name,
+        isPremium: premium,
       });
 
       setBalance(prev => (prev === null ? prev : prev - result.amount));
-      setDailyRemaining(prev => (prev === null ? prev : prev - result.amount));
+      setDailyRemaining(prev => {
+        if (typeof result.dailyRemaining === 'number') return result.dailyRemaining;
+        return prev === null ? prev : Math.max(0, prev - result.amount);
+      });
 
-      onSent({
-        emoji: selectedGift.emoji,
-        giftName: selectedGift.name,
+      const announcement: LiveGiftAnnouncement = {
+        giftName: result.giftName || giftName,
         amount: result.amount,
         recipientName: selected.name,
         recipientIdentity: selected.identity,
         senderName: sender.name,
         senderPhoto: sender.photo,
-      });
+        ...(isCollectible
+          ? { giftSlug: result.giftSlug || selectedCollectible.slug }
+          : { emoji: selectedCharm.emoji }),
+      };
+      onSent(announcement);
 
       createNotification({
         recipientId: selected.identity,
@@ -182,11 +249,15 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
         senderName: sender.name,
         senderPhoto: sender.photo,
         type: 'xp_gift',
-        content: `sent you a ${selectedGift.emoji} ${selectedGift.name} in the live room (+${result.recipientNet} XP)`,
+        content: isCollectible
+          ? `sent you ${giftName} in the live room (+${result.recipientNet} XP)`
+          : `sent you a ${selectedCharm.emoji} ${giftName} in the live room (+${result.recipientNet} XP)`,
         relatedId: eventId,
       }).catch(() => undefined);
 
-      setSentMessage(`Sent ${selectedGift.emoji} to ${selected.name}`);
+      setSentMessage(
+        isCollectible ? `Sent ${giftName} to ${selected.name}` : `Sent ${selectedCharm.emoji} to ${selected.name}`,
+      );
       if (sentTimer.current) window.clearTimeout(sentTimer.current);
       sentTimer.current = window.setTimeout(() => setSentMessage(''), 2600);
     } catch (err: any) {
@@ -195,6 +266,9 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
       setLoading(false);
     }
   };
+
+  const previewSrc =
+    reduceMotion || !selectedCollectible.loop ? selectedCollectible.still : selectedCollectible.animated;
 
   return (
     <AnimatePresence>
@@ -215,15 +289,17 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
             className="relative z-10 flex max-h-[88vh] w-full flex-col overflow-hidden rounded-t-[28px] border border-white/10 bg-[#0c0a10] shadow-2xl sm:max-w-lg sm:rounded-[28px]"
           >
             <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] px-5 pb-4 pt-5">
-              <div className="flex items-center gap-3">
-                <div className="grid h-10 w-10 place-items-center rounded-2xl border border-amber-400/25 bg-amber-400/10 text-amber-300">
+              <div className="flex min-w-0 items-center gap-3">
+                <div className="grid h-10 w-10 shrink-0 place-items-center rounded-2xl border border-amber-400/25 bg-amber-400/10 text-amber-300">
                   <Gift size={20} />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-base font-bold text-white">Send XP</h2>
-                  <p className="text-[11px] text-white/40">
-                    {balance === null ? 'Loading balance…' : `${balance} XP available`}
-                    {dailyRemaining !== null ? ` · ${dailyRemaining} XP daily limit left` : ''}
+                  <p className="truncate text-[11px] text-white/40">
+                    {balance === null ? 'Loading balance…' : `${balance.toLocaleString()} XP available`}
+                    {dailyRemaining !== null
+                      ? ` · ${dailyRemaining.toLocaleString()} / ${dailyAllowance.toLocaleString()} XP daily left`
+                      : ''}
                   </p>
                 </div>
               </div>
@@ -290,50 +366,169 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
               <p className="mb-2 mt-4 text-[10px] font-bold uppercase tracking-[0.16em] text-white/35">
                 Gift
               </p>
-              <div className="grid grid-cols-3 gap-2">
-                {LIVE_GIFTS.map(gift => {
-                  const active = selectedGift.id === gift.id;
+              <div className="mb-3 flex gap-1.5 rounded-2xl border border-white/[0.06] bg-white/[0.025] p-1">
+                {GIFT_COLLECTIONS.map(collection => {
+                  const active = tab === collection.id;
+                  const showsLock = collection.premiumOnly && !premium;
                   return (
                     <button
-                      key={gift.id}
-                      onClick={() => {
-                        setSelectedGift(gift);
-                        setError('');
-                      }}
-                      className={`flex flex-col items-center gap-1 rounded-2xl border px-2 py-3 transition-all ${
+                      key={collection.id}
+                      onClick={() => selectTab(collection.id)}
+                      aria-pressed={active}
+                      className={`flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-[11px] font-bold transition-all ${
                         active
-                          ? 'border-amber-400/60 bg-amber-400/10 shadow-[0_0_20px_-8px_rgba(251,191,36,0.6)]'
-                          : 'border-white/[0.07] bg-white/[0.03] hover:border-white/20'
+                          ? 'bg-amber-400/15 text-amber-200 shadow-[inset_0_0_0_1px_rgba(251,191,36,0.35)]'
+                          : 'text-white/50 hover:text-white/80'
                       }`}
                     >
-                      <span className="text-2xl leading-none">{gift.emoji}</span>
-                      <span className={`text-[11px] font-semibold ${active ? 'text-amber-200' : 'text-white/60'}`}>
-                        {gift.name}
-                      </span>
-                      <span className="rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-bold text-white/45">
-                        {gift.cost} XP
-                      </span>
+                      {collection.label}
+                      {showsLock && <Lock size={11} className={active ? 'text-amber-300' : 'text-white/35'} />}
                     </button>
                   );
                 })}
               </div>
 
+              {tab === 'charms' ? (
+                <div className="grid grid-cols-3 gap-2">
+                  {LIVE_GIFTS.map(gift => {
+                    const active = selectedCharm.id === gift.id;
+                    return (
+                      <button
+                        key={gift.id}
+                        onClick={() => {
+                          setSelectedCharmId(gift.id);
+                          setError('');
+                        }}
+                        className={`flex flex-col items-center gap-1 rounded-2xl border px-2 py-3 transition-all ${
+                          active
+                            ? 'border-amber-400/60 bg-amber-400/10 shadow-[0_0_20px_-8px_rgba(251,191,36,0.6)]'
+                            : 'border-white/[0.07] bg-white/[0.03] hover:border-white/20'
+                        }`}
+                      >
+                        <span className="text-2xl leading-none">{gift.emoji}</span>
+                        <span className={`text-[11px] font-semibold ${active ? 'text-amber-200' : 'text-white/60'}`}>
+                          {gift.name}
+                        </span>
+                        <span className="rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-bold text-white/45">
+                          {gift.cost} XP
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  {tabCollectibles.map(gift => {
+                    const active = selectedCollectible.slug === gift.slug;
+                    const locked = !!giftLockedReason(gift, premium);
+                    return (
+                      <button
+                        key={gift.slug}
+                        onClick={() => {
+                          setSelectedSlug(gift.slug);
+                          setError('');
+                        }}
+                        className={`relative flex flex-col items-center gap-1 rounded-2xl border px-2 py-2.5 transition-all ${
+                          active
+                            ? 'border-amber-400/60 bg-amber-400/10 shadow-[0_0_20px_-8px_rgba(251,191,36,0.6)]'
+                            : 'border-white/[0.07] bg-white/[0.03] hover:border-white/20'
+                        } ${locked ? 'opacity-75' : ''}`}
+                      >
+                        {locked && (
+                          <span className="absolute right-1.5 top-1.5 grid h-5 w-5 place-items-center rounded-full bg-black/70 text-amber-300 ring-1 ring-amber-300/40">
+                            <Lock size={10} />
+                          </span>
+                        )}
+                        <img
+                          src={gift.still}
+                          alt=""
+                          loading="lazy"
+                          draggable={false}
+                          className={`h-16 w-16 object-contain drop-shadow-[0_6px_16px_rgba(0,0,0,0.45)] ${
+                            locked ? 'saturate-50' : ''
+                          }`}
+                        />
+                        <span
+                          className={`w-full truncate text-center text-[11px] font-semibold ${
+                            active ? 'text-amber-200' : 'text-white/60'
+                          }`}
+                        >
+                          {gift.name}
+                        </span>
+                        <span className="rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-bold text-white/45">
+                          {gift.xp.toLocaleString()} XP
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               {selected && (
                 <div className="mt-4 rounded-2xl border border-white/[0.07] bg-white/[0.03] p-3">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-white/45">You pay</span>
-                    <span className="font-bold text-white">{selectedGift.cost} XP</span>
+                  <div className="flex items-center gap-3">
+                    <div className="grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-2xl border border-white/[0.06] bg-black/35">
+                      {isCollectible ? (
+                        <img
+                          src={previewSrc}
+                          alt={selectedCollectible.name}
+                          draggable={false}
+                          className={`h-full w-full object-contain ${lockReason ? 'opacity-45' : ''}`}
+                        />
+                      ) : (
+                        <span className="text-2xl leading-none">{selectedCharm.emoji}</span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <p className="truncate text-sm font-bold text-white">{giftName}</p>
+                        {isCollectible && (
+                          <span className="shrink-0 rounded-full bg-white/[0.06] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white/50">
+                            {selectedCollectible.tier === 'legend' ? 'Legend' : 'Heirloom'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-0.5 truncate text-[11px] text-white/45">
+                        {isCollectible ? selectedCollectible.blurb : 'Classic emoji charm'}
+                      </p>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-amber-400/15 px-2 py-0.5 text-[11px] font-bold text-amber-200">
+                      {cost.toLocaleString()} XP
+                    </span>
                   </div>
-                  <div className="mt-1 flex items-center justify-between text-[11px]">
-                    <span className="text-white/45">{selected.name} receives</span>
-                    <span className="font-bold text-emerald-300">{recipientNet} XP</span>
-                  </div>
-                  {hostShare > 0 && (
-                    <div className="mt-1 flex items-center justify-between text-[11px]">
-                      <span className="text-white/45">Host earns</span>
-                      <span className="font-bold text-amber-300">+{hostShare} XP</span>
+
+                  {lockReason && (
+                    <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-300/20 bg-amber-300/10 p-2.5 text-[11px] leading-relaxed text-amber-200">
+                      <Lock size={13} className="mt-0.5 shrink-0" />
+                      <span>
+                        {lockReason}.{' '}
+                        <Link
+                          to="/billing"
+                          onClick={onClose}
+                          className="font-bold underline underline-offset-2 hover:text-amber-100"
+                        >
+                          Get Premium
+                        </Link>
+                      </span>
                     </div>
                   )}
+
+                  <div className="mt-3 border-t border-white/[0.06] pt-2.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-white/45">You pay</span>
+                      <span className="font-bold text-white">{cost.toLocaleString()} XP</span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[11px]">
+                      <span className="text-white/45">{selected.name} receives</span>
+                      <span className="font-bold text-emerald-300">{recipientNet.toLocaleString()} XP</span>
+                    </div>
+                    {hostShare > 0 && (
+                      <div className="mt-1 flex items-center justify-between text-[11px]">
+                        <span className="text-white/45">Host earns (10%)</span>
+                        <span className="font-bold text-amber-300">+{hostShare.toLocaleString()} XP</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -360,20 +555,26 @@ export default function LiveGiftSheet({ isOpen, onClose, hostId, eventId, onSent
               >
                 {loading ? (
                   <Loader2 size={18} className="animate-spin" />
+                ) : lockReason ? (
+                  <>
+                    <Lock size={15} />
+                    Premium gift · {cost.toLocaleString()} XP
+                  </>
                 ) : (
                   <>
-                    Send {selectedGift.emoji} {selectedGift.name} · {selectedGift.cost} XP
+                    Send {isCollectible ? giftName : `${selectedCharm.emoji} ${giftName}`} ·{' '}
+                    {cost.toLocaleString()} XP
                   </>
                 )}
               </button>
-              {insufficient && (
+              {!lockReason && insufficient && (
                 <p className="mt-2 text-center text-[11px] text-red-300/80">
-                  You need {selectedGift.cost - (balance || 0)} more XP for this gift.
+                  You need {(cost - (balance || 0)).toLocaleString()} more XP for this gift.
                 </p>
               )}
-              {!insufficient && capped && (
+              {!lockReason && !insufficient && capped && (
                 <p className="mt-2 text-center text-[11px] text-amber-300/80">
-                  Daily gifting limit reached. Try again tomorrow.
+                  Daily gifting limit reached for this gift. {dailyRemaining?.toLocaleString()} XP left today.
                 </p>
               )}
             </div>

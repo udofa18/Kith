@@ -1282,6 +1282,83 @@ export function membershipReminderEmail(input: {
   };
 }
 
+export type CommunityAcceptedMode = 'accepted' | 'approved_pending_payment';
+
+/**
+ * Sent when an admin accepts a join request. Transactional: the applicant asked to join, so this
+ * bypasses the activity matrix but still respects suppression. When a real-money joining fee is
+ * due, the copy tells the applicant to finish payment before access opens.
+ */
+export function communityAcceptedEmail(input: {
+  name?: string | null;
+  communityName: string;
+  mode: CommunityAcceptedMode;
+  feeLabel?: string | null;
+  url: string;
+  appUrl: string;
+}): RenderedEmail {
+  const name = firstName(input.name);
+  const community = input.communityName.trim() || 'the community';
+  const subject = `You're approved to join ${community}`;
+  const fee = input.feeLabel || null;
+
+  if (input.mode === 'approved_pending_payment') {
+    const intro = `Hi ${name}, your request to join ${community} was accepted.${fee ? ` Pay ${fee} to finish joining.` : ' Complete your joining fee to finish joining.'}`;
+    const rows = summaryTable([
+      { label: 'Community', value: community },
+      ...(fee ? [{ label: 'Joining fee', value: fee, strong: true }] : []),
+    ]);
+    return {
+      subject,
+      html: layout({
+        preheader: `Your request to join ${community} was accepted.`,
+        heading: `You're approved to join ${community}`,
+        intro,
+        bodyHtml: rows,
+        cta: { label: 'Complete payment', url: input.url },
+        footnote: 'Your spot is saved. Access opens as soon as your payment is confirmed.',
+      }),
+      text: [
+        `Hi ${name},`,
+        '',
+        intro,
+        `Community: ${community}`,
+        ...(fee ? [`Joining fee: ${fee}`] : []),
+        '',
+        `Complete payment: ${input.url}`,
+        '',
+        'Your spot is saved. Access opens as soon as your payment is confirmed.',
+        '',
+        textFooter(),
+      ].join('\n'),
+    };
+  }
+
+  const intro = `Hi ${name}, your request to join ${community} was accepted. You're officially a member — open the community to meet everyone and join the conversation.`;
+  const rows = summaryTable([{ label: 'Community', value: community, strong: true }]);
+  return {
+    subject,
+    html: layout({
+      preheader: `You're in — welcome to ${community}.`,
+      heading: `Welcome to ${community}`,
+      intro,
+      bodyHtml: rows,
+      cta: { label: 'Open community', url: input.url },
+      footnote: 'You can manage community notifications any time in Settings.',
+    }),
+    text: [
+      `Hi ${name},`,
+      '',
+      intro,
+      `Community: ${community}`,
+      '',
+      `Open community: ${input.url}`,
+      '',
+      textFooter(),
+    ].join('\n'),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Phase 3: verification, lifecycle, support, commerce and operations
 // ---------------------------------------------------------------------------

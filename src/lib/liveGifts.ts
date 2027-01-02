@@ -2,20 +2,31 @@ import { collection, doc, runTransaction } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getSupabase } from '../supabase';
 import { shouldWriteToFirestore, shouldWriteToSupabase } from './database-config';
+import {
+  CHARM_MAX_XP,
+  LEGEND_PREMIUM_ERROR,
+  MAX_FREE_GIFT_XP,
+  collectibleBySlug,
+  effectiveDailyRemaining,
+  type CollectibleGift,
+} from './giftCatalog';
 
 /**
- * XP-only live gifts.
+ * Live-room gifting.
  *
  * A gift is a single debit for the sender: the recipient receives most of it
- * and, when the recipient is not the host, the host earns a 20% cut of the same
+ * and, when the recipient is not the host, the host earns a 10% cut of the same
  * amount. The split lives in `live_gift_xp` on Supabase so it posts atomically;
- * the Firestore path mirrors it in one transaction.
+ * the Firestore path mirrors it for legacy emoji charms.
+ *
+ * Collectible gifts (Kith Heirlooms + Kith Legends) are sent through the
+ * Supabase RPC only: it reads the price from `gift_catalog`, enforces the
+ * Premium gate, the daily allowance and records a `gift_sends` row.
  */
 
-// Firestore's xpTransactions rule caps one ledger entry at 20 XP, so the
-// catalog stays inside that limit even though live_gift_xp accepts up to 100.
-export const MAX_GIFT_XP = 20;
-export const HOST_SHARE_RATE = 0.2;
+/** Legacy emoji charms (the "Charms" tab) cap at 20 XP. */
+export const MAX_GIFT_XP = CHARM_MAX_XP;
+export const HOST_SHARE_RATE = 0.1;
 const MIN_HOST_SHARE_XP = 5;
 
 export interface LiveGift {
@@ -49,17 +60,31 @@ export interface SendLiveGiftInput {
   hostId?: string | null;
   amount: number;
   eventId?: string;
+  /** Collectible catalog slug. Omit for a legacy emoji charm. */
+  giftSlug?: string;
+  senderName?: string;
+  recipientName?: string;
+  /** Used only for an early client-side Premium check; the server is authoritative. */
+  isPremium?: boolean;
 }
 
 export interface SendLiveGiftResult {
   amount: number;
   recipientNet: number;
   hostShare: number;
+  giftSendId?: string;
+  giftSlug?: string;
+  giftName?: string;
+  /** Server-reported allowance left after this gift, when available. */
+  dailyRemaining?: number;
 }
 
 /** Broadcast payload shared by the sender and everyone receiving the gift. */
 export interface LiveGiftAnnouncement {
-  emoji: string;
+  /** Present for legacy emoji charms; absent for collectibles. */
+  emoji?: string;
+  /** Present for collectibles; absent for legacy charms. */
+  giftSlug?: string;
   giftName: string;
   amount: number;
   recipientName: string;
@@ -68,16 +93,41 @@ export interface LiveGiftAnnouncement {
   senderPhoto: string;
 }
 
-function validate(input: SendLiveGiftInput) {
-  if (!Number.isInteger(input.amount) || input.amount <= 0 || input.amount > MAX_GIFT_XP) {
-    throw new Error(`Gifts must be between 1 and ${MAX_GIFT_XP} XP`);
-  }
-  if (!input.senderId) throw new Error('You need to be signed in to send a gift');
-  if (input.senderId === input.recipientId) throw new Error("You can't gift XP to yourself");
-  if (!input.recipientId) throw new Error('Choose someone to gift');
+/** Notification/banner copy shared by local and remote gift events. */
+export function liveGiftHeadline(gift: LiveGiftAnnouncement): string {
+  const icon = gift.emoji ? `${gift.emoji} ` : '';
+  return `${gift.senderName} sent ${icon}${gift.giftName} to ${gift.recipientName} · +${gift.amount} XP`;
 }
 
-async function giftViaFirestore(input: SendLiveGiftInput): Promise<SendLiveGiftResult> {
+function resolveGift(input: SendLiveGiftInput): {
+  amount: number;
+  collectible: CollectibleGift | null;
+} {
+  if (!input.senderId) throw new Error('You need to be signed in to send a gift');
+  if (!input.recipientId) throw new Error('Choose someone to gift');
+  if (input.senderId === input.recipientId) throw new Error("You can't gift XP to yourself");
+
+  if (input.giftSlug) {
+    const collectible = collectibleBySlug(input.giftSlug);
+    if (!collectible) throw new Error('This gift is not available');
+    if (collectible.premiumOnly && input.isPremium === false) {
+      throw new Error(LEGEND_PREMIUM_ERROR);
+    }
+    if (input.isPremium === false && collectible.xp > MAX_FREE_GIFT_XP) {
+      throw new Error('Gifts above 1,000 XP require Kith Premium');
+    }
+    // The catalog price wins over any caller-supplied amount; the RPC derives
+    // the same value from `gift_catalog`.
+    return { amount: collectible.xp, collectible };
+  }
+
+  if (!Number.isInteger(input.amount) || input.amount <= 0 || input.amount > CHARM_MAX_XP) {
+    throw new Error(`Gifts must be between 1 and ${CHARM_MAX_XP} XP`);
+  }
+  return { amount: input.amount, collectible: null };
+}
+
+async function giftViaFirestore(input: SendLiveGiftInput, amount: number): Promise<SendLiveGiftResult> {
   return runTransaction(db, async (transaction) => {
     const senderRef = doc(db, 'users', input.senderId);
     const receiverRef = doc(db, 'users', input.recipientId);
@@ -93,14 +143,12 @@ async function giftViaFirestore(input: SendLiveGiftInput): Promise<SendLiveGiftR
 
     const sender = senderSnap.data();
     const now = new Date();
-    const lastReset = sender.lastGiftingReset ? new Date(sender.lastGiftingReset) : now;
-    let dailyRemaining = (sender.dailyGiftingRemaining as number | undefined) ?? 100;
-    if (now.toDateString() !== lastReset.toDateString()) dailyRemaining = 100;
+    const dailyRemaining = effectiveDailyRemaining(sender, now.getTime());
 
-    if (dailyRemaining < input.amount) {
-      throw new Error(`Daily limit reached. ${dailyRemaining} XP remaining`);
+    if (dailyRemaining < amount) {
+      throw new Error(`Daily gifting limit reached. ${dailyRemaining} XP remaining`);
     }
-    if (((sender.xp as number) || 0) < input.amount) {
+    if (((sender.xp as number) || 0) < amount) {
       throw new Error('Insufficient XP balance');
     }
 
@@ -109,12 +157,13 @@ async function giftViaFirestore(input: SendLiveGiftInput): Promise<SendLiveGiftR
     const hostMissing = !!input.hostId && input.hostId !== input.recipientId && !hostSnap?.exists();
     const hostShare = hostMissing
       ? 0
-      : hostShareFor(input.amount, input.hostId, input.senderId, input.recipientId);
-    const recipientNet = input.amount - hostShare;
+      : hostShareFor(amount, input.hostId, input.senderId, input.recipientId);
+    const recipientNet = amount - hostShare;
+    const remainingAfter = dailyRemaining - amount;
 
     transaction.update(senderRef, {
-      xp: ((sender.xp as number) || 0) - input.amount,
-      dailyGiftingRemaining: dailyRemaining - input.amount,
+      xp: ((sender.xp as number) || 0) - amount,
+      dailyGiftingRemaining: remainingAfter,
       lastGiftingReset: now.toISOString(),
     });
 
@@ -147,7 +196,7 @@ async function giftViaFirestore(input: SendLiveGiftInput): Promise<SendLiveGiftR
       timestamp,
     });
 
-    return { amount: input.amount, recipientNet, hostShare };
+    return { amount, recipientNet, hostShare, dailyRemaining: remainingAfter };
   });
 }
 
@@ -158,30 +207,55 @@ function isMissingFunction(error: { code?: string; message?: string }) {
   );
 }
 
-async function giftViaSupabase(input: SendLiveGiftInput): Promise<SendLiveGiftResult> {
+async function giftViaSupabase(
+  input: SendLiveGiftInput,
+  amount: number,
+  collectible: CollectibleGift | null,
+): Promise<SendLiveGiftResult> {
   const supabase = getSupabase();
 
   const { data, error } = await supabase.rpc('live_gift_xp', {
     p_receiver_id: input.recipientId,
-    p_amount: input.amount,
+    p_amount: amount,
     p_host_id: input.hostId ?? undefined,
+    p_gift_slug: input.giftSlug ?? undefined,
+    p_sender_name: input.senderName ?? undefined,
+    p_recipient_name: input.recipientName ?? undefined,
+    p_event_id: input.eventId ?? undefined,
   });
 
   if (!error) {
-    const result = (data || {}) as { recipientNet?: number; hostShare?: number };
+    const result = (data || {}) as {
+      amount?: number;
+      recipientNet?: number;
+      hostShare?: number;
+      giftSendId?: string | null;
+      giftSlug?: string | null;
+      giftName?: string | null;
+      dailyRemaining?: number;
+    };
     return {
-      amount: input.amount,
-      recipientNet: result.recipientNet ?? input.amount,
+      amount: typeof result.amount === 'number' ? result.amount : amount,
+      recipientNet: result.recipientNet ?? amount,
       hostShare: result.hostShare ?? 0,
+      giftSendId: result.giftSendId ?? undefined,
+      giftSlug: result.giftSlug ?? collectible?.slug,
+      giftName: result.giftName ?? collectible?.name,
+      dailyRemaining:
+        typeof result.dailyRemaining === 'number' ? result.dailyRemaining : undefined,
     };
   }
 
-  // Older deployments may not have the atomic function yet. Fall back to two
-  // validated `gift_xp` calls so gifting still works after a partial rollout.
+  // Older deployments may not have the atomic function yet. Legacy emoji
+  // charms fall back to two validated `gift_xp` calls, but collectibles must
+  // never degrade: they rely on the catalog, premium gate and gift_sends row.
   if (!isMissingFunction(error)) throw new Error(error.message);
+  if (collectible || input.giftSlug) {
+    throw new Error('Collectible gifting is not available yet. Please try again shortly.');
+  }
 
-  const hostShare = hostShareFor(input.amount, input.hostId, input.senderId, input.recipientId);
-  const recipientNet = input.amount - hostShare;
+  const hostShare = hostShareFor(amount, input.hostId, input.senderId, input.recipientId);
+  const recipientNet = amount - hostShare;
 
   const primary = await supabase.rpc('gift_xp', {
     p_receiver_id: input.recipientId,
@@ -198,15 +272,23 @@ async function giftViaSupabase(input: SendLiveGiftInput): Promise<SendLiveGiftRe
       // The gift itself landed; do not fail the sender because the host bonus
       // could not post.
       console.warn('Live gift host bonus failed', bonus.error.message);
-      return { amount: input.amount, recipientNet, hostShare: 0 };
+      return { amount, recipientNet, hostShare: 0 };
     }
   }
 
-  return { amount: input.amount, recipientNet, hostShare };
+  return { amount, recipientNet, hostShare };
 }
 
 export async function sendLiveGift(input: SendLiveGiftInput): Promise<SendLiveGiftResult> {
-  validate(input);
+  const { amount, collectible } = resolveGift(input);
+  const normalized: SendLiveGiftInput = { ...input, amount };
+
+  if (collectible) {
+    if (!shouldWriteToSupabase()) {
+      throw new Error('Collectible gifts are not available on this deployment yet');
+    }
+    return giftViaSupabase(normalized, amount, collectible);
+  }
 
   const writeFs = shouldWriteToFirestore();
   const writeSb = shouldWriteToSupabase();
@@ -216,14 +298,14 @@ export async function sendLiveGift(input: SendLiveGiftInput): Promise<SendLiveGi
     // function is independently validated. Run both and surface the first
     // failure rather than silently dropping one side.
     const [firestore] = await Promise.all([
-      giftViaFirestore(input),
-      giftViaSupabase(input),
+      giftViaFirestore(normalized, amount),
+      giftViaSupabase(normalized, amount, null),
     ]);
     // Firestore is the source of truth during the migration; Supabase is the
     // mirror that the server-side function validates independently.
     return firestore;
   }
 
-  if (writeSb) return giftViaSupabase(input);
-  return giftViaFirestore(input);
+  if (writeSb) return giftViaSupabase(normalized, amount, null);
+  return giftViaFirestore(normalized, amount);
 }

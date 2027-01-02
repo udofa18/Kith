@@ -29,6 +29,8 @@ import { supabaseAdmin } from './supabaseAdmin.js';
 import { callerFromAuthHeader, firebaseApp, firestoreAdmin, uidFromAuthHeader } from './firebaseApp.js';
 import * as paystack from './paystack.js';
 import { PaystackError } from './paystack.js';
+import * as bachs from './bachs.js';
+import { BachsError } from './bachs.js';
 import * as stripeApi from './stripe.js';
 import { ProviderConfigError, ProviderUnavailableError } from './paymentErrors.js';
 import {
@@ -59,6 +61,7 @@ import {
   notifyPayoutUpdate,
   notifyRefundUpdate,
   notifySubscriptionUpdate,
+  sendCommunityAcceptedEmail,
   sendOpsAlert,
   sendPayoutAccountChangedEmail,
 } from './emails.js';
@@ -197,6 +200,59 @@ function cancelUrlFor(returnPath: string): string {
   const url = new URL(absoluteUrl(returnPath, appUrl()));
   url.searchParams.set('cancelled', '1');
   return url.toString();
+}
+
+const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/i;
+
+/**
+ * Bachs refuses `localhost` in `success_url` even in sandbox. Embedded checkouts still need one
+ * for redirect-based methods (OPay / some 3DS cards), so require a public APP_URL or tunnel.
+ */
+function bachsSuccessUrl(orderId: string, extraParams?: Record<string, string>): string {
+  const configured = process.env.APP_URL?.trim();
+  if (!configured) {
+    throw new ProviderConfigError(
+      'Bachs checkout needs a public APP_URL. Set APP_URL to your public https URL (use a tunnel for local testing).',
+    );
+  }
+  let base: URL;
+  try {
+    base = new URL(configured);
+  } catch {
+    throw new ProviderConfigError('Bachs checkout needs APP_URL to be an absolute http(s) URL.');
+  }
+  if (
+    (base.protocol !== 'https:' && base.protocol !== 'http:') ||
+    LOCAL_HOST_RE.test(base.hostname) ||
+    base.hostname.endsWith('.localhost')
+  ) {
+    throw new ProviderConfigError(
+      'Bachs checkout cannot use localhost. Set APP_URL to your public https URL (a tunnel is fine for local testing).',
+    );
+  }
+  const url = new URL(absoluteUrl(`/checkout/${orderId}`, base.toString()));
+  for (const [key, value] of Object.entries(extraParams ?? {})) {
+    if (value) url.searchParams.set(key, value);
+  }
+  return url.toString();
+}
+
+/** Recurring plans stay on Paystack: Bachs subscriptions are USD-card-only. */
+function isPaystackOnlyKind(kind: OrderKind, metadata?: Record<string, unknown> | null): boolean {
+  return kind === 'platform_subscription' || (kind === 'community_membership' && metadata?.interval === 'month');
+}
+
+const BACHS_PAYMENT_METHODS: Record<'NGN' | 'USD', bachs.BachsPaymentMethodType[]> = {
+  NGN: ['NGN_CARD', 'NGN_BANK_TRANSFER', 'NGN_OPAY'],
+  USD: ['USD_CARD'],
+};
+
+/** Bachs payout fee estimate in minor units (creator bears it by default: fees.collector omitted). */
+export function bachsPayoutFeeCents(amountCents: number, currency: 'NGN' | 'USD'): number {
+  if (currency === 'NGN') return 5_000; // ₦50 per bank payout
+  // USD bank payouts: 1% of what leaves the balance, min $1.00, max $15.00.
+  const onePercent = Math.floor((amountCents * 100 + 50) / 10_000);
+  return Math.min(1_500, Math.max(100, onePercent));
 }
 
 class CheckoutError extends Error {
@@ -943,6 +999,36 @@ async function upsertPendingPlatformSubscription(input: {
   if (error) throw error;
 }
 
+/**
+ * Mirrors the Premium entitlement onto Supabase `users` so server-side gates
+ * (live gift Legends, etc.) can check it without reading Firestore. Best
+ * effort: a missing column or transient Supabase error must never block a
+ * payment webhook, so failures are logged and swallowed.
+ */
+async function mirrorPremiumToSupabase(uid: string, fields: Record<string, unknown>): Promise<void> {
+  if (!uid) return;
+  const hasFlag = typeof fields.isPremium === 'boolean';
+  const hasUntil = Object.prototype.hasOwnProperty.call(fields, 'premiumUntilMs');
+  if (!hasFlag && !hasUntil) return;
+
+  const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (hasFlag) patch.is_premium = fields.isPremium;
+  if (hasUntil) {
+    const until = fields.premiumUntilMs;
+    patch.premium_until_ms =
+      typeof until === 'number' && Number.isFinite(until) ? Math.floor(until) : null;
+  }
+
+  try {
+    const { error } = await supabaseAdmin().from('users').update(patch).eq('id', uid);
+    if (error) {
+      console.warn('Could not mirror Premium entitlement to Supabase', error.message ?? error);
+    }
+  } catch (error) {
+    console.warn('Could not mirror Premium entitlement to Supabase', error);
+  }
+}
+
 /** Merges premium entitlement fields onto the user doc. Server writes bypass the client rules. */
 async function mergePremiumUser(uid: string, fields: Record<string, unknown>): Promise<void> {
   if (!uid) return;
@@ -950,6 +1036,7 @@ async function mergePremiumUser(uid: string, fields: Record<string, unknown>): P
   const snapshot = await ref.get();
   if (!snapshot.exists) return;
   await ref.set(fields, { merge: true });
+  await mirrorPremiumToSupabase(uid, fields);
 }
 
 export async function listBanks(): Promise<PaymentResult> {  try {
@@ -1008,6 +1095,7 @@ function failure(e: unknown): PaymentResult {
   if (e instanceof MoneyError) return fail(400, e.message);
   if (e instanceof Stripe.errors.StripeError) return fail(502, e.message);
   if (e instanceof PaystackError && e.status !== 500) return fail(502, e.message);
+  if (e instanceof BachsError && e.status !== 500) return fail(502, e.message);
   return fail(500, 'Payments failed. Please try again.');
 }
 
@@ -1049,8 +1137,9 @@ async function ensureSupabaseUser(uid: string): Promise<{ email: string | null; 
 }
 
 /**
- * Starts Stripe Connect onboarding for the signed-in seller. Sellers complete identity and bank
- * details on Stripe's hosted pages, then come back to /payouts.
+ * Starts (or resumes) Bachs Connect onboarding for the signed-in seller. Creates the seller's
+ * connected account once, then returns a one-time hosted link where they add their payout
+ * destination (bank account). Bachs hosts the bank/identity pages; Kith never sees full details.
  */
 export async function startConnectOnboarding(body: any, authorization?: string): Promise<PaymentResult> {
   const uid = await uidFromAuthHeader(authorization);
@@ -1067,89 +1156,128 @@ export async function startConnectOnboarding(body: any, authorization?: string):
       .eq('user_id', uid)
       .maybeSingle();
     if (existingError) throw existingError;
-    if (existing && existing.provider !== 'stripe') {
-      return fail(409, 'Your payout account uses a different provider. Contact support to change it.');
-    }
 
-    let accountId = existing?.provider_account_id as string | undefined;
+    let accountId =
+      existing && existing.provider === 'bachs' && typeof existing.provider_account_id === 'string'
+        ? existing.provider_account_id
+        : null;
+
     if (!accountId) {
       const user = await ensureSupabaseUser(uid);
       if (!user.email) {
         return fail(400, 'Add an email address to your Kith account before setting up payouts.');
       }
-      const account = await stripeApi.createExpressAccount({
+      const account = await bachs.createAccount({
+        contactEmail: user.email,
+        displayName: user.displayName ?? undefined,
         country,
-        email: user.email,
-        userId: uid,
-        businessName: user.displayName ?? undefined,
+        entityType: 'individual',
+        idempotencyKey: `creator-account-${uid}`,
       });
       accountId = account.id;
-      const { error } = await db.from('creator_accounts').insert({
+      const row = {
         user_id: uid,
-        provider: 'stripe',
+        provider: 'bachs',
         provider_account_id: accountId,
-        country,
+        country: account.country ?? country,
         details_submitted: false,
         charges_enabled: false,
         payouts_enabled: false,
-      });
+        payouts_status: account.capabilities?.payouts?.status ?? null,
+        updated_at: new Date().toISOString(),
+      };
+      const { error } = await db
+        .from('creator_accounts')
+        .upsert(row, { onConflict: 'user_id' });
       if (error) throw error;
     }
 
-    const link = await stripeApi.createOnboardingLink(
-      accountId,
-      `${appUrl()}/payouts?connect=return`,
-      `${appUrl()}/payouts?connect=refresh`,
-    );
+    const link = await bachs.createAccountLink(accountId, {
+      type: 'payout_destination',
+      refreshUrl: `${appUrl()}/studio/payouts?connect=refresh`,
+      returnUrl: `${appUrl()}/studio/payouts?connect=return`,
+    });
     return { status: 200, body: { url: link.url } };
   } catch (e) {
-    if (e instanceof Stripe.errors.StripeError) {
-      const unsupported = /currently unavailable in ([A-Z]{2}) for your platform/i.exec(e.message);
-      if (unsupported) {
-        return fail(
-          400,
-          `Stripe payouts aren't available in ${unsupported[1]} yet. You can keep selling — earnings stay in your Kith balance until payouts open there.`,
-        );
-      }
-      if (/no longer recommends Accounts v1|v2\/core\/accounts/i.test(e.message)) {
-        return fail(500, 'Stripe Connect is misconfigured on this server. Contact support.');
-      }
-      if (/country|supported|not available/i.test(e.message)) {
-        return fail(400, `Stripe can't create a payout account for ${country} yet: ${e.message}`);
-      }
-    }
     return failure(e);
   }
 }
 
-/** Current payout status for the signed-in seller. Reads Stripe, so the answer is never stale. */
+/** Current payout status for the signed-in seller. Refreshes from Bachs so the answer is never stale. */
 export async function getConnectStatus(authorization?: string): Promise<PaymentResult> {
   const uid = await uidFromAuthHeader(authorization);
   if (!uid) return fail(401, 'Sign in required');
 
+  const db = supabaseAdmin();
+  const columns =
+    'provider, provider_account_id, country, payouts_enabled, payouts_status, payout_destination_id, requirements_outstanding, payouts_status_reason';
+
   try {
-    const { data: row, error } = await supabaseAdmin()
+    const { data: row, error } = await db
       .from('creator_accounts')
-      .select('provider, provider_account_id, country')
+      .select(columns)
       .eq('user_id', uid)
       .maybeSingle();
     if (error) throw error;
-    if (!row || row.provider !== 'stripe') return { status: 200, body: { connected: false } };
 
-    const account = await stripeApi.retrieveAccountState(row.provider_account_id);
-    await syncConnectRow(account);
-    return {
-      status: 200,
-      body: {
-        connected: true,
-        country: row.country,
-        chargesEnabled: account.chargesEnabled,
-        payoutsEnabled: account.payoutsEnabled,
-        transfersEnabled: account.transfersEnabled,
-        detailsSubmitted: account.detailsSubmitted,
-        requirementsStatus: account.requirementsStatus,
-      },
-    };
+    if (row?.provider === 'bachs' && row.provider_account_id) {
+      try {
+        await syncBachsAccountRow(row.provider_account_id);
+      } catch (syncError) {
+        console.warn('Bachs connect status refresh failed:', syncError);
+      }
+      let fresh: any = row;
+      try {
+        const { data } = await db
+          .from('creator_accounts')
+          .select(columns)
+          .eq('user_id', uid)
+          .maybeSingle();
+        if (data) fresh = data;
+      } catch {
+        /* use the row we already loaded */
+      }
+      const payoutsEnabled = !!fresh.payouts_enabled;
+      const destinationId = fresh.payout_destination_id ?? null;
+      return {
+        status: 200,
+        body: {
+          connected: true,
+          provider: 'bachs',
+          country: fresh.country ?? row.country,
+          chargesEnabled: false,
+          payoutsEnabled,
+          transfersEnabled: payoutsEnabled,
+          detailsSubmitted: payoutsEnabled,
+          requirementsStatus: null,
+          payoutsStatus: fresh.payouts_status ?? null,
+          payoutsStatusReason: fresh.payouts_status_reason ?? null,
+          requirementsOutstanding: fresh.requirements_outstanding ?? null,
+          destinationId,
+          ready: payoutsEnabled && !!destinationId,
+        },
+      };
+    }
+
+    if (row?.provider === 'stripe') {
+      const account = await stripeApi.retrieveAccountState(row.provider_account_id);
+      await syncConnectRow(account);
+      return {
+        status: 200,
+        body: {
+          connected: true,
+          provider: 'stripe',
+          country: row.country,
+          chargesEnabled: account.chargesEnabled,
+          payoutsEnabled: account.payoutsEnabled,
+          transfersEnabled: account.transfersEnabled,
+          detailsSubmitted: account.detailsSubmitted,
+          requirementsStatus: account.requirementsStatus,
+        },
+      };
+    }
+
+    return { status: 200, body: { connected: false } };
   } catch (e) {
     return failure(e);
   }
@@ -1186,7 +1314,13 @@ export async function getCheckoutOptions(body: any, authorization?: string): Pro
 
   try {
     const target = await priceTarget(kind, uid ?? '', targetId, tierId, body);
-    const providers = providersForCurrency(target.currency);
+    // Recurring memberships stay on Paystack; one-time checkouts prefer Bachs Elements.
+    const paystackOnly = isPaystackOnlyKind(kind, target.metadata);
+    const providers = paystackOnly
+      ? providerInfo().filter(
+          p => p.id === 'paystack' && p.enabled && !p.comingSoon && p.currencies.includes(target.currency),
+        )
+      : providersForCurrency(target.currency);
     // Payouts are paused while Stripe is "coming soon", so sellers do not need a connected payout
     // account to sell. Their share is still credited to the existing creator ledger.
     const sellerReady = true;
@@ -1209,7 +1343,7 @@ export async function getCheckoutOptions(body: any, authorization?: string): Pro
           : 0,
         feePayer: target.feePayer ?? 'seller',
         free: target.amountMinor === 0,
-        provider: defaultPaymentProvider(),
+        provider: paystackOnly ? 'paystack' : defaultPaymentProvider(),
         providers,
         comingSoonProviders,
         sellerReady,
@@ -1228,6 +1362,100 @@ export async function getCheckoutOptions(body: any, authorization?: string): Pro
 }
 
 const LOVE_EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+/**
+ * Finds or creates the seller's Bachs connected account. Sellers only need to receive money to
+ * take a destination charge; adding a payout destination is a separate hosted step. Returns null
+ * when the seller has no usable email (placeholder accounts), so the checkout falls back to a
+ * platform charge and the existing ledger credit.
+ */
+async function ensureBachsSellerAccount(sellerId: string): Promise<string | null> {
+  const db = supabaseAdmin();
+  const { data: existing, error } = await db
+    .from('creator_accounts')
+    .select('provider, provider_account_id')
+    .eq('user_id', sellerId)
+    .maybeSingle();
+  if (error) throw error;
+  if (existing && existing.provider === 'bachs' && existing.provider_account_id) {
+    return String(existing.provider_account_id);
+  }
+
+  let email: string | null = null;
+  let name: string | null = null;
+  try {
+    const user = await ensureSupabaseUser(sellerId);
+    email = user.email;
+    name = user.displayName;
+  } catch (e) {
+    console.warn('Could not load seller profile for Bachs account:', e);
+    return null;
+  }
+  if (!email || email.endsWith('@users.kith.local')) return null;
+
+  try {
+    const account = await bachs.createAccount({
+      contactEmail: email,
+      displayName: name ?? undefined,
+      country: 'NG',
+      entityType: 'individual',
+      idempotencyKey: `creator-account-${sellerId}`,
+    });
+    const row = {
+      user_id: sellerId,
+      provider: 'bachs',
+      provider_account_id: account.id,
+      country: account.country ?? 'NG',
+      details_submitted: false,
+      charges_enabled: false,
+      payouts_enabled: false,
+      payouts_status: account.capabilities?.payouts?.status ?? null,
+      updated_at: new Date().toISOString(),
+    };
+    const { error: upsertError } = await db
+      .from('creator_accounts')
+      .upsert(row, { onConflict: 'user_id' });
+    if (upsertError) {
+      console.warn('Could not store Bachs seller account:', upsertError);
+      return null;
+    }
+    return account.id;
+  } catch (e) {
+    console.warn('Could not create Bachs seller account:', e instanceof Error ? e.message : e);
+    return null;
+  }
+}
+
+/** Persists an embedded Bachs checkout attempt so the owner can resume it after a reload. */
+async function recordBachsCheckoutSession(input: {
+  orderId: string;
+  attempt: number;
+  reference: string;
+  checkoutId: string;
+  clientSecret: string;
+  currency: string;
+  amountMinor: number;
+  expiresAt: string | null;
+}): Promise<void> {
+  const db = supabaseAdmin();
+  const { error: insertError } = await db.from('bachs_checkout_sessions').insert({
+    order_id: input.orderId,
+    attempt: input.attempt,
+    checkout_id: input.checkoutId,
+    client_secret: input.clientSecret,
+    reference: input.reference,
+    status: 'open',
+    currency: input.currency,
+    amount_minor: input.amountMinor,
+    expires_at: input.expiresAt,
+  });
+  if (insertError) throw insertError;
+  const { error: updateError } = await db
+    .from('orders')
+    .update({ provider_checkout_id: input.checkoutId, provider_reference: input.reference })
+    .eq('id', input.orderId);
+  if (updateError) throw updateError;
+}
 
 /**
  * A guest contribution still needs a real `users` row because `orders.buyer_id` is NOT NULL and
@@ -1273,6 +1501,7 @@ export async function createCheckout(body: any, authorization?: string): Promise
     // validation work exactly as they do for a member.
     let buyerId = uid ?? '';
     let buyerEmail: string | null = null;
+    let buyerName: string | null = null;
 
     if (isLove) {
       const rawName = typeof body?.contributorName === 'string' ? body.contributorName.trim().slice(0, 120) : '';
@@ -1298,6 +1527,7 @@ export async function createCheckout(body: any, authorization?: string): Promise
           throw new CheckoutError(400, 'Enter a valid email address');
         }
         buyerEmail = buyer.email;
+        buyerName = name;
         target.metadata = {
           ...target.metadata,
           contributorId: uid,
@@ -1313,6 +1543,7 @@ export async function createCheckout(body: any, authorization?: string): Promise
         const guest = await createGuestUser(rawName, rawEmail);
         buyerId = guest.id;
         buyerEmail = guest.email;
+        buyerName = rawName;
         target.metadata = {
           ...target.metadata,
           contributorId: null,
@@ -1330,13 +1561,25 @@ export async function createCheckout(body: any, authorization?: string): Promise
     } else {
       const buyer = await ensureSupabaseUser(uid!);
       buyerEmail = buyer.email;
+      buyerName = buyer.displayName;
     }
 
     // Free orders never contact a payment provider. An explicit unknown provider is still rejected.
-    const provider: PaymentProviderId =
-      target.amountMinor === 0 && !body?.provider
-        ? defaultPaymentProvider()
-        : resolvePaymentProvider(body?.provider);
+    // Recurring plans stay on Paystack regardless of the one-time default (Bachs subscriptions are
+    // USD-card-only, so monthly NGN memberships keep using Paystack).
+    const paystackOnly = isPaystackOnlyKind(kind, target.metadata);
+    let provider: PaymentProviderId;
+    if (target.amountMinor === 0 && !body?.provider) {
+      provider = defaultPaymentProvider();
+    } else if (paystackOnly) {
+      const requested = typeof body?.provider === 'string' ? body.provider.trim().toLowerCase() : '';
+      if (requested && requested !== 'paystack') {
+        throw new CheckoutError(400, 'Recurring memberships are only available with Paystack');
+      }
+      provider = 'paystack';
+    } else {
+      provider = resolvePaymentProvider(body?.provider);
+    }
 
     if (target.amountMinor === 0) {
       // Free products are granted directly. Free events never reach checkout.
@@ -1395,6 +1638,16 @@ export async function createCheckout(body: any, authorization?: string): Promise
       target.metadata = { ...target.metadata, planId: premiumPlanId, paystackPlanCode };
     }
 
+    // Bachs seller sales are destination charges when the seller has a connected account: the
+    // seller's share lands in their Bachs balance (still gated by the Kith ledger hold) and Kith's
+    // commission is sent as an explicit platform_fee. Platform-only sales (boosts) and sellers
+    // without a usable Bachs account are charged to the platform balance and credited via ledger.
+    let bachsSellerAccountId: string | null = null;
+    if (provider === 'bachs' && target.sellerId && sellerCents > 0) {
+      bachsSellerAccountId = await ensureBachsSellerAccount(target.sellerId);
+    }
+    const bachsSubject = kind === 'love_contribution' ? 'Send Love' : target.title;
+
     await insertOrder({
       id: orderId,
       buyer_id: buyerId,
@@ -1407,9 +1660,20 @@ export async function createCheckout(body: any, authorization?: string): Promise
       fee_cents: fee,
       seller_cents: sellerCents,
       provider,
-      metadata: { ...target.metadata, provider, buyerId },
-      // Both providers collect into the platform account. Creator sales are credited to the
-      // existing ledger and withdrawn through Stripe Connect; boosts are platform revenue.
+      metadata: {
+        ...target.metadata,
+        provider,
+        buyerId,
+        ...(provider === 'bachs'
+          ? {
+              returnPath: target.returnPath,
+              bachsSplit: !!bachsSellerAccountId,
+              bachsSubject,
+            }
+          : {}),
+      },
+      // Platform-held sales credit the creator ledger (existing hold logic). Destination charges
+      // also record the ledger credit so the Kith balance and 7-day hold stay authoritative.
       funds_held: !!target.sellerId,
     });
     await insertOrderItems(
@@ -1443,6 +1707,26 @@ export async function createCheckout(body: any, authorization?: string): Promise
     if (provider === 'paystack' && !buyerEmail) {
       throw new CheckoutError(400, 'Add an email address to your profile to check out with Paystack');
     }
+    if (provider === 'bachs' && !buyerEmail) {
+      throw new CheckoutError(400, 'Add an email address to your profile so we can send your receipt');
+    }
+
+    const isBachs = provider === 'bachs';
+    const attempt = 1;
+    const bachsReference = `${orderId}-${attempt}`;
+    // Bachs returns redirect-based buyers to Kith's embedded checkout page; the original return
+    // path is kept in order metadata and sent back in the session response.
+    const successUrl = isBachs
+      ? bachsSuccessUrl(
+          orderId,
+          typeof target.metadata.loveToken === 'string' ? { token: target.metadata.loveToken } : undefined,
+        )
+      : successUrlFor(
+          orderId,
+          provider,
+          target.returnPath,
+          typeof target.metadata.loveToken === 'string' ? { loveToken: target.metadata.loveToken } : undefined,
+        );
 
     const session = await providerAdapter(provider).createSession({
       orderId,
@@ -1452,26 +1736,53 @@ export async function createCheckout(body: any, authorization?: string): Promise
       amountMinor: target.amountMinor,
       currency: target.currency,
       buyerEmail: buyerEmail ?? '',
-      successUrl: successUrlFor(
-        orderId,
-        provider,
-        target.returnPath,
-        typeof target.metadata.loveToken === 'string' ? { loveToken: target.metadata.loveToken } : undefined,
-      ),
-      cancelUrl: cancelUrlFor(target.returnPath),
+      buyerName,
+      successUrl,
+      cancelUrl: isBachs ? absoluteUrl(`/checkout/${orderId}`, appUrl()) : cancelUrlFor(target.returnPath),
       metadata: { orderId, kind, targetId: target.targetId, buyerId, provider },
+      paymentMethodTypes: isBachs ? BACHS_PAYMENT_METHODS[target.currency] : undefined,
       paystackPlanCode,
+      reference: isBachs ? bachsReference : undefined,
+      destinationAccountId: isBachs ? bachsSellerAccountId : undefined,
+      platformFeeMinor: isBachs && bachsSellerAccountId ? fee : undefined,
+      sellerAmountMinor: isBachs && bachsSellerAccountId ? sellerCents : undefined,
     });
+
+    if (isBachs) {
+      if (!session.checkoutId || !session.clientSecret) {
+        throw new CheckoutError(502, 'Bachs did not return an embedded checkout session');
+      }
+      await recordBachsCheckoutSession({
+        orderId,
+        attempt,
+        reference: bachsReference,
+        checkoutId: session.checkoutId,
+        clientSecret: session.clientSecret,
+        currency: target.currency,
+        amountMinor: target.amountMinor,
+        expiresAt: session.expiresAt ?? null,
+      });
+    }
     await setOrderProviderReference(orderId, session.providerReference);
 
     return {
       status: 200,
       body: {
-        authorizationUrl: session.authorizationUrl,
+        ...(session.authorizationUrl ? { authorizationUrl: session.authorizationUrl } : {}),
         orderId,
         provider,
         currency: target.currency,
         amountMinor: target.amountMinor,
+        returnPath: target.returnPath,
+        ...(isBachs
+          ? {
+              checkoutId: session.checkoutId,
+              clientSecret: session.clientSecret,
+              checkoutOrigin: session.checkoutOrigin,
+              expiresAt: session.expiresAt ?? null,
+              ...(typeof target.metadata.loveToken === 'string' ? { loveToken: target.metadata.loveToken } : {}),
+            }
+          : {}),
       },
     };
   } catch (e) {
@@ -1807,7 +2118,7 @@ export async function getMyPremium(authorization?: string): Promise<PaymentResul
     if (sub && !sub.provider_subscription_id) {
       const planCode = typeof sub.provider_plan_code === 'string' ? sub.provider_plan_code : null;
       const email = await buyerEmailFor(uid).catch(() => null);
-      const { data: events, error: eventsError } = planCode
+      const { data: events, error: eventsError } = planCode && email
         ? await db
             .from('payment_events')
             .select('payload')
@@ -1817,25 +2128,33 @@ export async function getMyPremium(authorization?: string): Promise<PaymentResul
             .limit(25)
         : { data: null, error: null };
       if (!eventsError) {
+        // Only replay an event that names this buyer as the Paystack customer. Without a real
+        // email there is no safe way to pick one of the shared-plan events.
         const data = (events ?? [])
           .map(event => event.payload?.data)
           .find(
             event =>
               paystackPlanCode(event) === planCode &&
-              (!email || paystackCustomerEmail(event) === email),
+              paystackCustomerEmail(event) === email!.toLowerCase(),
           );
         const subscriptionCode = paystackSubscriptionCode(data);
         if (data && subscriptionCode) {
-          await handlePaystackPlatformSubscriptionCreated(data, planCode!, subscriptionCode);
-          const { data: refreshed, error: refreshError } = await db
-            .from('platform_subscriptions')
-            .select(
-              'id, plan_id, provider, provider_plan_code, provider_subscription_id, currency, amount_cents, interval, status, current_period_end, last_order_id, created_at, updated_at',
-            )
-            .eq('buyer_id', uid)
-            .maybeSingle();
-          if (refreshError) throw refreshError;
-          if (refreshed) sub = refreshed;
+          try {
+            await handlePaystackPlatformSubscriptionCreated(data, planCode!, subscriptionCode);
+            const { data: refreshed, error: refreshError } = await db
+              .from('platform_subscriptions')
+              .select(
+                'id, plan_id, provider, provider_plan_code, provider_subscription_id, currency, amount_cents, interval, status, current_period_end, last_order_id, created_at, updated_at',
+              )
+              .eq('buyer_id', uid)
+              .maybeSingle();
+            if (refreshError) throw refreshError;
+            if (refreshed) sub = refreshed;
+          } catch (replayError) {
+            // Replaying an old event is a repair aid, never a reason to fail the buyer's billing
+            // page (for example when the code already belongs to another row).
+            console.error('Could not replay Paystack subscription.create for Kith Premium', uid, replayError);
+          }
         }
       }
     }
@@ -2166,20 +2485,293 @@ async function reconcileOrder(
   provider: string,
   metadata?: Record<string, unknown> | null,
 ): Promise<void> {
-  if (provider !== 'stripe' && provider !== 'paystack') return;
+  if (provider !== 'stripe' && provider !== 'paystack' && provider !== 'bachs') return;
 
-  // Paystack uses the internal order id as the reference. Stripe's checkout session id is stored in
-  // the order metadata when the session is created; older rows fall back to the webhook.
-  const providerReference =
-    provider === 'paystack'
-      ? orderId
-      : typeof metadata?.providerReference === 'string'
-        ? metadata.providerReference
-        : null;
+  // Paystack uses the internal order id as the reference. Stripe/Bachs store the provider session
+  // id on the order when the session is created; older rows fall back to the webhook.
+  let providerReference: string | null = null;
+  if (provider === 'paystack') {
+    providerReference = orderId;
+  } else if (typeof metadata?.providerReference === 'string' && metadata.providerReference) {
+    providerReference = metadata.providerReference;
+  } else if (provider === 'bachs') {
+    const { data, error } = await supabaseAdmin()
+      .from('bachs_checkout_sessions')
+      .select('checkout_id')
+      .eq('order_id', orderId)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error && !isMissingTable(error)) throw error;
+    providerReference = typeof data?.checkout_id === 'string' ? data.checkout_id : null;
+  }
   if (!providerReference) return;
 
   const result = await providerAdapter(provider).verify(providerReference);
   await fulfilOrder(orderId, provider, result);
+}
+
+/**
+ * Returns the embedded checkout attempt for an order (owner, or Send Love guest token holder).
+ * The stored client_secret never appears in a URL or shared link; it is only sent to callers who
+ * already proved they own the order. `redirect_status` and other browser hints are never trusted.
+ */
+export async function getCheckoutSession(
+  body: { orderId?: unknown; checkoutId?: unknown; token?: unknown },
+  authorization?: string,
+): Promise<PaymentResult> {
+  const orderId = typeof body?.orderId === 'string' ? body.orderId : '';
+  const checkoutId = typeof body?.checkoutId === 'string' && body.checkoutId ? body.checkoutId : null;
+  const token = typeof body?.token === 'string' && body.token ? body.token : null;
+  if (!UUID_RE.test(orderId)) return fail(400, 'Invalid order');
+
+  try {
+    const uid = await uidFromAuthHeader(authorization);
+    const db = supabaseAdmin();
+    const { data: order, error } = await db
+      .from('orders')
+      .select(
+        'id, buyer_id, kind, status, provider, currency, total_cents, paid_at, target_id, metadata, provider_checkout_id, provider_reference',
+      )
+      .eq('id', orderId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!order) return fail(404, 'Order not found');
+
+    const isOwner = !!uid && order.buyer_id === uid;
+    const isLoveGuest =
+      order.kind === 'love_contribution' &&
+      !!token &&
+      typeof order.metadata?.loveToken === 'string' &&
+      order.metadata.loveToken === token;
+    // Do not reveal whether someone else's order exists.
+    if (!isOwner && !isLoveGuest) return fail(404, 'Order not found');
+
+    if (order.status === 'pending') {
+      await reconcileOrder(orderId, order.provider, order.metadata).catch(e =>
+        console.error('Checkout session reconcile failed:', e),
+      );
+    }
+
+    let session: Record<string, any> | null = null;
+    if (order.provider === 'bachs') {
+      let query = db
+        .from('bachs_checkout_sessions')
+        .select('checkout_id, client_secret, reference, status, currency, amount_minor, expires_at, created_at, attempt')
+        .eq('order_id', orderId);
+      if (checkoutId) query = query.eq('checkout_id', checkoutId);
+      const { data: sessionRow, error: sessionError } = await query
+        .order('created_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (sessionError) throw sessionError;
+      session = sessionRow ?? null;
+      if (checkoutId && !session) return fail(404, 'Checkout session not found');
+      if (!session) return fail(404, 'Checkout session not found');
+    }
+
+    const { data: current, error: currentError } = await db
+      .from('orders')
+      .select('status, paid_at, kind, provider, currency, total_cents')
+      .eq('id', orderId)
+      .single();
+    if (currentError) throw currentError;
+
+    const metadata = (order.metadata ?? {}) as Record<string, unknown>;
+    const returnPath =
+      typeof metadata.returnPath === 'string' && metadata.returnPath.startsWith('/')
+        ? metadata.returnPath
+        : order.kind === 'product'
+          ? `/library?order=${orderId}`
+          : order.kind === 'love_contribution'
+            ? `/love/${String(metadata.pageId ?? '')}`
+            : '/';
+
+    return {
+      status: 200,
+      body: {
+        orderId,
+        kind: current.kind,
+        title: typeof metadata.bachsSubject === 'string' ? metadata.bachsSubject : 'Kith order',
+        status: current.status,
+        paidAt: current.paid_at,
+        provider: current.provider,
+        currency: current.currency,
+        amountMinor: current.total_cents,
+        returnPath,
+        ...(session
+          ? {
+              checkoutId: session.checkout_id,
+              checkoutOrigin: bachs.bachsCheckoutOrigin(),
+              clientSecret: session.client_secret,
+              sessionStatus: session.status,
+              expiresAt: session.expires_at,
+              reference: session.reference,
+            }
+          : {}),
+      },
+    };
+  } catch (e) {
+    return failure(e);
+  }
+}
+
+/**
+ * Starts a fresh embedded Bachs session for a pending order whose previous session expired (or
+ * whose session was never stored). Reuses a still-open session so a double click never creates two
+ * chargeable sessions. Reference is `<orderId>-<attempt>`; attempt increments per session.
+ */
+export async function restartBachsCheckout(
+  body: { orderId?: unknown; token?: unknown },
+  authorization?: string,
+): Promise<PaymentResult> {
+  const orderId = typeof body?.orderId === 'string' ? body.orderId : '';
+  if (!UUID_RE.test(orderId)) return fail(400, 'Invalid order');
+
+  try {
+    const uid = await uidFromAuthHeader(authorization);
+    const db = supabaseAdmin();
+    const { data: order, error } = await db
+      .from('orders')
+      .select(
+        'id, buyer_id, kind, status, provider, currency, total_cents, seller_id, fee_cents, seller_cents, target_id, metadata',
+      )
+      .eq('id', orderId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!order) return fail(404, 'Order not found');
+
+    const token = typeof body?.token === 'string' && body.token ? body.token : null;
+    const isOwner = !!uid && order.buyer_id === uid;
+    const isLoveGuest =
+      order.kind === 'love_contribution' &&
+      !!token &&
+      typeof order.metadata?.loveToken === 'string' &&
+      order.metadata.loveToken === token;
+    if (!isOwner && !isLoveGuest) return fail(404, 'Order not found');
+    if (order.provider !== 'bachs') {
+      return fail(400, 'This order does not use embedded checkout');
+    }
+    if (order.status !== 'pending') {
+      return fail(409, 'This order has already been completed');
+    }
+
+    const metadata = (order.metadata ?? {}) as Record<string, unknown>;
+    const returnPath =
+      typeof metadata.returnPath === 'string' && metadata.returnPath.startsWith('/')
+        ? metadata.returnPath
+        : order.kind === 'product'
+          ? `/library?order=${orderId}`
+          : order.kind === 'love_contribution'
+            ? `/love/${String(metadata.pageId ?? '')}`
+            : '/';
+    const title = typeof metadata.bachsSubject === 'string' ? metadata.bachsSubject : 'Kith order';
+
+    const { data: sessions, error: sessionsError } = await db
+      .from('bachs_checkout_sessions')
+      .select('checkout_id, client_secret, reference, status, attempt, expires_at')
+      .eq('order_id', orderId)
+      .order('attempt', { ascending: false })
+      .limit(5);
+    if (sessionsError) throw sessionsError;
+    const latest = (sessions ?? [])[0] ?? null;
+
+    const latestExpiresAt = typeof latest?.expires_at === 'string' ? Date.parse(latest.expires_at) : NaN;
+    const latestOpen =
+      !!latest &&
+      latest.status === 'open' &&
+      !(Number.isFinite(latestExpiresAt) && latestExpiresAt <= Date.now());
+
+    if (latestOpen) {
+      return {
+        status: 200,
+        body: {
+          orderId,
+          kind: order.kind,
+          title,
+          status: order.status,
+          provider: 'bachs',
+          currency: order.currency,
+          amountMinor: order.total_cents,
+          returnPath,
+          checkoutId: latest.checkout_id,
+          checkoutOrigin: bachs.bachsCheckoutOrigin(),
+          clientSecret: latest.client_secret,
+          sessionStatus: 'open',
+          expiresAt: latest.expires_at,
+          reference: latest.reference,
+        },
+      };
+    }
+    if (latest && latest.status === 'completed') {
+      return fail(409, 'This payment is already being confirmed. Check the order status in a moment.');
+    }
+
+    const attempt = Math.max(0, ...(sessions ?? []).map(row => Number(row.attempt) || 0)) + 1;
+    const reference = `${orderId}-${attempt}`;
+    const buyer = await ensureSupabaseUser(order.buyer_id);
+    const bachsSellerAccountId =
+      metadata.bachsSplit && order.seller_id && Number(order.seller_cents) > 0
+        ? await ensureBachsSellerAccount(order.seller_id)
+        : null;
+
+    const session = await providerAdapter('bachs').createSession({
+      orderId,
+      kind: order.kind,
+      targetId: order.target_id,
+      title,
+      amountMinor: order.total_cents,
+      currency: order.currency,
+      buyerEmail: buyer.email ?? '',
+      buyerName: buyer.displayName,
+      successUrl: bachsSuccessUrl(
+        orderId,
+        typeof metadata.loveToken === 'string' ? { token: metadata.loveToken } : undefined,
+      ),
+      cancelUrl: absoluteUrl(`/checkout/${orderId}`, appUrl()),
+      metadata: { ...metadata, orderId, provider: 'bachs' },
+      paymentMethodTypes: BACHS_PAYMENT_METHODS[order.currency as 'NGN' | 'USD'],
+      reference,
+      destinationAccountId: bachsSellerAccountId,
+      platformFeeMinor: bachsSellerAccountId ? order.fee_cents : undefined,
+      sellerAmountMinor: bachsSellerAccountId ? order.seller_cents : undefined,
+    });
+    if (!session.checkoutId || !session.clientSecret) {
+      throw new CheckoutError(502, 'Bachs did not return an embedded checkout session');
+    }
+    await recordBachsCheckoutSession({
+      orderId,
+      attempt,
+      reference,
+      checkoutId: session.checkoutId,
+      clientSecret: session.clientSecret,
+      currency: order.currency,
+      amountMinor: order.total_cents,
+      expiresAt: session.expiresAt ?? null,
+    });
+
+    return {
+      status: 200,
+      body: {
+        orderId,
+        kind: order.kind,
+        title,
+        status: order.status,
+        provider: 'bachs',
+        currency: order.currency,
+        amountMinor: order.total_cents,
+        returnPath,
+        checkoutId: session.checkoutId,
+        checkoutOrigin: session.checkoutOrigin,
+        clientSecret: session.clientSecret,
+        sessionStatus: 'open',
+        expiresAt: session.expiresAt ?? null,
+        reference,
+      },
+    };
+  } catch (e) {
+    return failure(e);
+  }
 }
 
 /** Verifies the Paystack webhook signature, then fulfils the referenced order. Paystack retries on non-200. */
@@ -2451,6 +3043,49 @@ function paystackCustomerEmail(data: any): string | null {
   return typeof email === 'string' && email.includes('@') ? email.toLowerCase() : null;
 }
 
+/**
+ * Picks the pending subscription row a Paystack `subscription.create` belongs to.
+ *
+ * Paystack plans are shared by every buyer/member on that price, so the customer email is the only
+ * safe discriminator. Only fall back to the sole pending row when Paystack omitted the email;
+ * never guess among several rows or when the email matches none of them. Linking a subscription
+ * code to the wrong row both bills the wrong account and collides with the unique code.
+ */
+async function matchPendingSubscriptionByCustomer<T extends Record<string, unknown>>(
+  rows: T[],
+  idColumn: 'buyer_id' | 'member_id',
+  customerEmail: string | null,
+): Promise<T | null> {
+  if (rows.length === 0) return null;
+  if (!customerEmail) return rows.length === 1 ? rows[0] : null;
+  const ids = rows.map(row => String(row[idColumn] ?? ''));
+  const { data: users, error } = await supabaseAdmin().from('users').select('id, email').in('id', ids);
+  if (error) throw error;
+  const matching = new Set(
+    (users ?? [])
+      .filter(user => String(user.email ?? '').toLowerCase() === customerEmail)
+      .map(user => String(user.id)),
+  );
+  return rows.find(row => matching.has(String(row[idColumn] ?? ''))) ?? null;
+}
+
+/**
+ * Stores the Paystack subscription code on a pending row. The code is unique, so a concurrent
+ * delivery can link it between our lookup and update; the loser is a no-op, not a webhook failure.
+ */
+async function linkSubscriptionRow(
+  table: 'platform_subscriptions' | 'community_subscriptions',
+  id: string,
+  fields: Record<string, unknown>,
+): Promise<void> {
+  const { error } = await supabaseAdmin().from(table).update(fields).eq('id', id);
+  if (error && error.code === '23505') {
+    console.warn(`Paystack subscription ${String(fields.provider_subscription_id)} was linked concurrently`, table);
+    return;
+  }
+  if (error) throw error;
+}
+
 function isoOrNull(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const date = new Date(value);
@@ -2536,76 +3171,88 @@ async function handlePaystackPlatformSubscriptionCreated(
   if (planError) throw planError;
   if (!plans?.length) return false;
 
-  const { data: pending, error: pendingError } = await db
+  type Row = { id: string; buyer_id: string; status: string };
+  // `subscription.create` is delivered more than once (Paystack retries and the Billing repair
+  // path replays stored events). Resolve an already-linked code to its own row first: the code
+  // is unique, so trying to link it to a pending row would trip the unique constraint (23505).
+  const { data: linkedRow, error: linkedError } = await db
     .from('platform_subscriptions')
     .select('id, buyer_id, status')
-    .eq('provider_plan_code', planCode)
-    .is('provider_subscription_id', null)
-    .order('created_at', { ascending: false })
-    .limit(25);
-  if (pendingError) throw pendingError;
+    .eq('provider_subscription_id', subscriptionCode)
+    .maybeSingle();
+  if (linkedError) throw linkedError;
+  const linked = (linkedRow as Row | null) ?? null;
 
-  let target = (pending ?? [])[0] as { id: string; buyer_id: string; status: string } | undefined;
-  const email = paystackCustomerEmail(data);
-
+  let target = linked;
   if (!target) {
-    // Repeated subscription.create after the link was stored.
-    const { data: linked, error: linkedError } = await db
+    const { data: pending, error: pendingError } = await db
       .from('platform_subscriptions')
       .select('id, buyer_id, status')
-      .eq('provider_subscription_id', subscriptionCode)
-      .maybeSingle();
-    if (linkedError) throw linkedError;
-    if (!linked) return true;
-    target = linked as { id: string; buyer_id: string; status: string };
-  } else if ((pending ?? []).length > 1 && email) {
-    // Several buyers can share one plan. Match the Paystack customer email to the buyer.
-    const buyerIds = (pending ?? []).map(row => row.buyer_id);
-    const { data: users, error: usersError } = await db.from('users').select('id, email').in('id', buyerIds);
-    if (usersError) throw usersError;
-    const matched = (pending ?? []).find(row =>
-      (users ?? []).some(
-        user => user.id === row.buyer_id && String(user.email ?? '').toLowerCase() === email,
-      ),
+      .eq('provider_plan_code', planCode)
+      .is('provider_subscription_id', null)
+      .order('created_at', { ascending: false })
+      .limit(25);
+    if (pendingError) throw pendingError;
+    target = await matchPendingSubscriptionByCustomer(
+      (pending ?? []) as Row[],
+      'buyer_id',
+      paystackCustomerEmail(data),
     );
-    if (matched) target = matched as { id: string; buyer_id: string; status: string };
+    if (!target) {
+      // No pending row belongs to this Paystack customer. Acknowledge so Paystack stops retrying;
+      // the Billing repair path replays the event once the buyer has a pending row.
+      console.warn('Paystack Premium subscription.create has no matching pending subscription', subscriptionCode);
+      return true;
+    }
   }
+
+  const token = typeof data?.email_token === 'string' ? data.email_token : '';
+  const customerCode =
+    typeof data?.customer?.customer_code === 'string' ? data.customer.customer_code : null;
 
   // The buyer left before Paystack finished creating the subscription. Stop it immediately.
   if (target.status === 'cancelled' || target.status === 'completed') {
-    const token = typeof data?.email_token === 'string' ? data.email_token : '';
     if (token) {
       await paystack
         .disableSubscription({ code: subscriptionCode, token })
         .catch(e => console.error('Could not disable a cancelled Premium subscription', subscriptionCode, e));
     }
-    const { error: cancelError } = await db
-      .from('platform_subscriptions')
-      .update({
-        provider_subscription_id: subscriptionCode,
-        provider_email_token: token || null,
-        status: 'cancelled',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', target.id);
-    if (cancelError) throw cancelError;
+    if (linked) return true;
+    await linkSubscriptionRow('platform_subscriptions', target.id, {
+      provider_subscription_id: subscriptionCode,
+      provider_email_token: token || null,
+      status: 'cancelled',
+      updated_at: new Date().toISOString(),
+    });
+    return true;
+  }
+
+  // Duplicate replay of an already-linked subscription: only backfill provider details so an old
+  // event can never downgrade a renewed or non-renewing subscription.
+  if (linked && linked.status !== 'pending') {
+    const backfill: Record<string, unknown> = {};
+    if (customerCode) backfill.provider_customer_code = customerCode;
+    if (token) backfill.provider_email_token = token;
+    if (Object.keys(backfill).length > 0) {
+      backfill.updated_at = new Date().toISOString();
+      const { error: backfillError } = await db
+        .from('platform_subscriptions')
+        .update(backfill)
+        .eq('id', linked.id);
+      if (backfillError) throw backfillError;
+    }
     return true;
   }
 
   const periodEnd = isoOrNull(data?.next_payment_date);
-  const { error: updateError } = await db
-    .from('platform_subscriptions')
-    .update({
-      provider_subscription_id: subscriptionCode,
-      provider_customer_code:
-        typeof data?.customer?.customer_code === 'string' ? data.customer.customer_code : null,
-      provider_email_token: typeof data?.email_token === 'string' ? data.email_token : null,
-      status: 'active',
-      current_period_end: periodEnd,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', target.id);
-  if (updateError) throw updateError;
+  await linkSubscriptionRow('platform_subscriptions', target.id, {
+    provider_subscription_id: subscriptionCode,
+    provider_customer_code: customerCode,
+    provider_email_token: token || null,
+    status: 'active',
+    current_period_end: periodEnd,
+    updated_at: new Date().toISOString(),
+  });
 
   // Entitlement is granted by the paid invoice/charge, not by subscription.create.
   return true;
@@ -2796,73 +3443,103 @@ async function handlePaystackSubscriptionCreated(data: any): Promise<void> {
     return;
   }
 
-  const { data: pending, error: pendingError } = await db
+  type Row = {
+    id: string;
+    community_id: string;
+    member_id: string;
+    status: string;
+    current_period_end?: string | null;
+  };
+  // Same rules as Kith Premium: an already-linked code belongs to its own row, and a pending row
+  // is only taken when the Paystack customer email matches (or it is the only candidate).
+  const { data: linkedRow, error: linkedError } = await db
     .from('community_subscriptions')
-    .select('id, community_id, member_id, seller_id, status')
-    .eq('provider_plan_code', planCode)
-    .is('provider_subscription_id', null)
-    .order('created_at', { ascending: false })
-    .limit(25);
-  if (pendingError) throw pendingError;
+    .select('id, community_id, member_id, status, current_period_end')
+    .eq('provider_subscription_id', subscriptionCode)
+    .maybeSingle();
+  if (linkedError) throw linkedError;
+  const linked = (linkedRow as Row | null) ?? null;
 
-  let target = (pending ?? [])[0];
-  const email = paystackCustomerEmail(data);
+  let target = linked;
   if (!target) {
-    // Repeated subscription.create after the link was stored.
-    const { data: linked, error: linkedError } = await db
+    const { data: pending, error: pendingError } = await db
       .from('community_subscriptions')
-      .select('id, community_id, member_id, seller_id, status')
-      .eq('provider_subscription_id', subscriptionCode)
-      .maybeSingle();
-    if (linkedError) throw linkedError;
-    if (!linked) return;
-    target = linked;
-  } else if ((pending ?? []).length > 1 && email) {
-    // Several members may share a plan. Disambiguate by the customer email Paystack charged.
-    const memberIds = (pending ?? []).map(row => row.member_id);
-    const { data: users, error: usersError } = await db.from('users').select('id, email').in('id', memberIds);
-    if (usersError) throw usersError;
-    const matched = (pending ?? []).find(row =>
-      (users ?? []).some(user => user.id === row.member_id && String(user.email ?? '').toLowerCase() === email),
+      .select('id, community_id, member_id, status')
+      .eq('provider_plan_code', planCode)
+      .is('provider_subscription_id', null)
+      .order('created_at', { ascending: false })
+      .limit(25);
+    if (pendingError) throw pendingError;
+    target = await matchPendingSubscriptionByCustomer(
+      (pending ?? []) as Row[],
+      'member_id',
+      paystackCustomerEmail(data),
     );
-    if (matched) target = matched;
+    if (!target) {
+      console.warn('Paystack subscription.create has no matching pending community subscription', subscriptionCode);
+      return;
+    }
   }
+
+  const token = typeof data?.email_token === 'string' ? data.email_token : '';
+  const customerCode =
+    typeof data?.customer?.customer_code === 'string' ? data.customer.customer_code : null;
 
   // The member left before Paystack finished creating the subscription. Stop it immediately so a
   // cancelled checkout can never start billing later.
   if (target.status === 'cancelled' || target.status === 'completed') {
-    const token = typeof data?.email_token === 'string' ? data.email_token : '';
     if (token) {
       await paystack
         .disableSubscription({ code: subscriptionCode, token })
         .catch(e => console.error('Could not disable a cancelled subscription', subscriptionCode, e));
     }
-    const { error: cancelError } = await db
-      .from('community_subscriptions')
-      .update({
-        provider_subscription_id: subscriptionCode,
-        provider_email_token: token || null,
-        status: 'cancelled',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', target.id);
-    if (cancelError) throw cancelError;
+    if (linked) return;
+    await linkSubscriptionRow('community_subscriptions', target.id, {
+      provider_subscription_id: subscriptionCode,
+      provider_email_token: token || null,
+      status: 'cancelled',
+      updated_at: new Date().toISOString(),
+    });
+    return;
+  }
+
+  // Duplicate replay of an already-linked subscription: backfill provider details and, for an
+  // active row, re-apply the stored membership state in case the earlier Firestore write failed.
+  // Never re-apply the event's period (it may be older than a renewal) or downgrade the status.
+  if (linked && linked.status !== 'pending') {
+    const backfill: Record<string, unknown> = {};
+    if (customerCode) backfill.provider_customer_code = customerCode;
+    if (token) backfill.provider_email_token = token;
+    if (Object.keys(backfill).length > 0) {
+      backfill.updated_at = new Date().toISOString();
+      const { error: backfillError } = await db
+        .from('community_subscriptions')
+        .update(backfill)
+        .eq('id', linked.id);
+      if (backfillError) throw backfillError;
+    }
+    if (linked.status === 'active') {
+      const periodEnd = isoOrNull(linked.current_period_end);
+      await updateCommunityMemberSubscription(linked.community_id, linked.member_id, {
+        providerSubscriptionId: subscriptionCode,
+        subscriptionStatus: 'active',
+        ...(periodEnd
+          ? membershipExpiryFields(periodEnd, addDaysIso(periodEnd, membershipGraceDays()))
+          : {}),
+      });
+    }
     return;
   }
 
   const periodEnd = isoOrNull(data?.next_payment_date);
-  const { error: updateError } = await db
-    .from('community_subscriptions')
-    .update({
-      provider_subscription_id: subscriptionCode,
-      provider_customer_code: typeof data?.customer?.customer_code === 'string' ? data.customer.customer_code : null,
-      provider_email_token: typeof data?.email_token === 'string' ? data.email_token : null,
-      status: 'active',
-      current_period_end: periodEnd,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', target.id);
-  if (updateError) throw updateError;
+  await linkSubscriptionRow('community_subscriptions', target.id, {
+    provider_subscription_id: subscriptionCode,
+    provider_customer_code: customerCode,
+    provider_email_token: token || null,
+    status: 'active',
+    current_period_end: periodEnd,
+    updated_at: new Date().toISOString(),
+  });
 
   await updateCommunityMemberSubscription(target.community_id, target.member_id, {
     providerSubscriptionId: subscriptionCode,
@@ -3246,6 +3923,533 @@ async function communitySubscriptionTarget(
   return { communityId: String(data.community_id), memberId: String(data.member_id) };
 }
 
+// ---------------------------------------------------------------------------
+// Bachs webhooks
+// ---------------------------------------------------------------------------
+
+function orderIdFromReference(reference: unknown): string | null {
+  if (typeof reference !== 'string' || !reference) return null;
+  if (UUID_RE.test(reference)) return reference;
+  const match =
+    /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-|$)/i.exec(reference);
+  return match ? match[1] : null;
+}
+
+async function existingOrderId(candidate: unknown): Promise<string | null> {
+  if (typeof candidate !== 'string' || !UUID_RE.test(candidate)) return null;
+  const { data, error } = await supabaseAdmin()
+    .from('orders')
+    .select('id')
+    .eq('id', candidate)
+    .maybeSingle();
+  if (error) throw error;
+  return data?.id ? String(data.id) : null;
+}
+
+/**
+ * Finds the Kith order a Bachs event belongs to. `metadata.orderId` is canonical; older/edge
+ * payloads fall back to the `<orderId>-<attempt>` reference, the checkout id, or the charge id.
+ */
+async function resolveBachsOrderId(data: any): Promise<string | null> {
+  const fromMetadata = await existingOrderId(data?.metadata?.orderId);
+  if (fromMetadata) return fromMetadata;
+
+  const fromReference = await existingOrderId(orderIdFromReference(data?.reference));
+  if (fromReference) return fromReference;
+
+  const db = supabaseAdmin();
+  const checkoutId = typeof data?.checkout_id === 'string' && data.checkout_id ? data.checkout_id : null;
+  if (checkoutId) {
+    try {
+      const { data: session, error } = await db
+        .from('bachs_checkout_sessions')
+        .select('order_id')
+        .eq('checkout_id', checkoutId)
+        .maybeSingle();
+      if (!error && session?.order_id && UUID_RE.test(String(session.order_id))) {
+        return String(session.order_id);
+      }
+    } catch {
+      /* optional lookup */
+    }
+    try {
+      const { data: order, error } = await db
+        .from('orders')
+        .select('id')
+        .eq('provider_checkout_id', checkoutId)
+        .maybeSingle();
+      if (!error && order?.id) return String(order.id);
+    } catch {
+      /* column exists after the Bachs migration */
+    }
+  }
+
+  const chargeId = typeof data?.charge_id === 'string' && data.charge_id ? data.charge_id : null;
+  if (chargeId) {
+    for (const column of ['provider_charge_id', 'provider_transaction_id']) {
+      try {
+        const { data: order, error } = await db
+          .from('orders')
+          .select('id')
+          .eq(column, chargeId)
+          .maybeSingle();
+        if (!error && order?.id) return String(order.id);
+      } catch {
+        /* column exists after the Bachs migration */
+      }
+    }
+  }
+  return null;
+}
+
+async function latestBachsCheckoutId(orderId: string): Promise<string | null> {
+  const db = supabaseAdmin();
+  try {
+    const { data: order, error } = await db
+      .from('orders')
+      .select('provider_checkout_id')
+      .eq('id', orderId)
+      .maybeSingle();
+    if (!error && typeof order?.provider_checkout_id === 'string' && order.provider_checkout_id) {
+      return order.provider_checkout_id;
+    }
+  } catch {
+    /* fall through to the sessions table */
+  }
+  const { data: session, error: sessionError } = await db
+    .from('bachs_checkout_sessions')
+    .select('checkout_id')
+    .eq('order_id', orderId)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (sessionError && !isMissingTable(sessionError)) throw sessionError;
+  return typeof session?.checkout_id === 'string' ? session.checkout_id : null;
+}
+
+/**
+ * Fetches the checkout session from Bachs (never trusting webhook fields alone), checks that it
+ * belongs to the Kith order we stored, then applies the validated result. Safe to call repeatedly.
+ */
+async function fulfilBachsCheckout(checkoutId: string, hintOrderId?: string | null): Promise<void> {
+  if (!checkoutId) return;
+  const result = await providerAdapter('bachs').verify(checkoutId);
+  if (result.status !== 'success') return;
+  const orderId = result.reference;
+  if (!UUID_RE.test(orderId)) return;
+  if (hintOrderId && hintOrderId !== orderId) {
+    console.warn('Bachs checkout order mismatch:', checkoutId, hintOrderId, orderId);
+    return;
+  }
+
+  const db = supabaseAdmin();
+  const { data: session, error: sessionError } = await db
+    .from('bachs_checkout_sessions')
+    .select('order_id, checkout_id')
+    .eq('checkout_id', checkoutId)
+    .maybeSingle();
+  if (sessionError && !isMissingTable(sessionError)) throw sessionError;
+  if (session) {
+    if (String(session.order_id) !== orderId) {
+      console.error('Bachs checkout session belongs to another order:', checkoutId);
+      return;
+    }
+  } else {
+    // No stored attempt (e.g. sessions table unavailable): require the order to point at this
+    // checkout before fulfilling, so a session for another order can never pay this one.
+    const { data: order, error: orderError } = await db
+      .from('orders')
+      .select('id, provider, provider_checkout_id')
+      .eq('id', orderId)
+      .maybeSingle();
+    if (orderError) throw orderError;
+    if (!order || order.provider !== 'bachs' || order.provider_checkout_id !== checkoutId) return;
+  }
+
+  await fulfilOrder(orderId, 'bachs', result);
+}
+
+async function handleBachsRefundEvent(eventType: string, data: any): Promise<void> {
+  const providerRefundId =
+    typeof data?.refund_id === 'string'
+      ? data.refund_id
+      : data?.refund_id != null
+        ? String(data.refund_id)
+        : '';
+  if (!providerRefundId) return;
+
+  const db = supabaseAdmin();
+  const { data: refund, error } = await db
+    .from('order_refunds')
+    .select('id, status')
+    .eq('provider_refund_id', providerRefundId)
+    .maybeSingle();
+  if (error) throw error;
+  if (!refund) return;
+
+  if (eventType === 'refund.failed') {
+    const reason =
+      typeof data?.reason === 'string' && data.reason
+        ? data.reason
+        : 'Bachs could not complete the refund';
+    const { error: failError } = await db.rpc('fail_creator_refund', {
+      p_refund_id: refund.id,
+      p_reason: reason,
+    });
+    if (failError) throw failError;
+    try {
+      await notifyRefundUpdate({ refundId: String(refund.id), status: 'failed' });
+    } catch (emailError) {
+      console.warn('Bachs refund failure email skipped:', emailError);
+    }
+    return;
+  }
+
+  const { error: settleError } = await db.rpc('settle_creator_refund', {
+    p_refund_id: refund.id,
+    p_provider_refund_id: providerRefundId,
+  });
+  if (settleError) throw settleError;
+  try {
+    await notifyRefundUpdate({ refundId: String(refund.id), status: 'completed' });
+  } catch (emailError) {
+    console.warn('Bachs refund completion email skipped:', emailError);
+  }
+}
+
+async function handleBachsPayoutEvent(eventType: string, data: any): Promise<void> {
+  const db = supabaseAdmin();
+  const withdrawalId =
+    typeof data?.withdrawal_id === 'string'
+      ? data.withdrawal_id
+      : data?.withdrawal_id != null
+        ? String(data.withdrawal_id)
+        : null;
+  const reference = orderIdFromReference(data?.reference);
+
+  let payoutId: string | null = null;
+  if (withdrawalId) {
+    for (const column of ['provider_transfer_id', 'provider_payout_id']) {
+      try {
+        const { data: row, error } = await db
+          .from('creator_payouts')
+          .select('id')
+          .eq(column, withdrawalId)
+          .maybeSingle();
+        if (!error && row?.id) {
+          payoutId = String(row.id);
+          break;
+        }
+      } catch {
+        /* provider_payout_id exists after the Bachs migration */
+      }
+    }
+  }
+  if (!payoutId) {
+    const byReference = reference ?? (withdrawalId && UUID_RE.test(withdrawalId) ? withdrawalId : null);
+    if (byReference) {
+      const { data: row, error } = await db
+        .from('creator_payouts')
+        .select('id')
+        .eq('id', byReference)
+        .maybeSingle();
+      if (!error && row?.id) payoutId = String(row.id);
+    }
+  }
+  if (!payoutId) return;
+
+  const failed = eventType === 'payout.failed';
+  const failureReason = failed
+    ? typeof data?.error === 'string' && data.error
+      ? data.error
+      : typeof data?.reason === 'string' && data.reason
+        ? data.reason
+        : 'Bachs could not complete the payout'
+    : null;
+
+  const { error } = await db.rpc('settle_creator_payout', {
+    p_payout_id: payoutId,
+    p_status: failed ? 'failed' : 'paid',
+    p_transfer_id: failed ? withdrawalId : (withdrawalId ?? reference),
+    p_failure_reason: failureReason,
+  });
+  if (error) throw error;
+
+  try {
+    await notifyPayoutUpdate({
+      payoutId,
+      status: failed ? 'failed' : 'paid',
+      failureReason,
+    });
+  } catch (emailError) {
+    console.warn('Bachs payout update email skipped:', emailError);
+  }
+}
+
+function bachsAccountIdFromEvent(event: any, data: any): string | null {
+  for (const candidate of [event?.account, data?.account, event?.organization_id]) {
+    if (typeof candidate === 'string' && candidate.startsWith('acct_')) return candidate;
+  }
+  return null;
+}
+
+async function updateBachsAccountRow(accountId: string, patch: Record<string, unknown>): Promise<void> {
+  if (!accountId) return;
+  const payload: Record<string, unknown> = { ...patch, updated_at: new Date().toISOString() };
+  for (const key of Object.keys(payload)) {
+    if (payload[key] === undefined) delete payload[key];
+  }
+  const { error } = await supabaseAdmin()
+    .from('creator_accounts')
+    .update(payload)
+    .eq('provider', 'bachs')
+    .eq('provider_account_id', accountId);
+  if (error && !isMissingColumn(error)) throw error;
+}
+
+/**
+ * Refreshes a connected account's capability and destination state from Bachs. Best effort: webhook
+ * fields already applied to the row are kept when the API read fails.
+ */
+async function syncBachsAccountRow(accountId: string): Promise<void> {
+  if (!accountId) return;
+  let account: bachs.BachsAccount;
+  try {
+    account = await bachs.retrieveAccount(accountId);
+  } catch (e) {
+    console.warn('Could not refresh Bachs account:', accountId, e instanceof Error ? e.message : e);
+    return;
+  }
+  const payouts = account.capabilities?.payouts;
+  const payoutsStatus = typeof payouts?.status === 'string' ? payouts.status : null;
+  const outstandingRaw = (account.requirements as Record<string, unknown> | null | undefined)?.outstanding;
+  const outstanding = Array.isArray(outstandingRaw) ? outstandingRaw : undefined;
+  const patch: Record<string, unknown> = {
+    payouts_status: payoutsStatus,
+    payouts_enabled: payoutsStatus === 'active',
+    details_submitted: payoutsStatus === 'active',
+  };
+  if (payouts && 'reason' in payouts) {
+    patch.payouts_status_reason = (payouts as { reason?: string | null }).reason ?? null;
+  }
+  if (outstanding !== undefined) patch.requirements_outstanding = outstanding;
+
+  try {
+    const destinations = await bachs.listPayoutDestinations(accountId);
+    const usable = destinations.filter(d => d.is_usable && d.status !== 'rejected');
+    const destination = usable.find(d => d.is_default) ?? usable[0];
+    if (destination) {
+      patch.payout_destination_id = destination.id;
+      if (destination.bank_name) patch.bank_name = destination.bank_name;
+      if (destination.account_name) patch.account_name = destination.account_name;
+      if (typeof destination.account_number === 'string' && destination.account_number.length >= 4) {
+        patch.account_last4 = destination.account_number.slice(-4);
+      }
+      if (destination.bank_code) patch.bank_code = destination.bank_code;
+    }
+  } catch (e) {
+    console.warn('Could not list Bachs payout destinations:', accountId, e instanceof Error ? e.message : e);
+  }
+  await updateBachsAccountRow(accountId, patch);
+}
+
+async function handleBachsAccountUpdated(event: any, data: any): Promise<void> {
+  const accountId = bachsAccountIdFromEvent(event, data);
+  if (!accountId) return;
+  const patch: Record<string, unknown> = {};
+  if (Array.isArray(data?.outstanding)) patch.requirements_outstanding = data.outstanding;
+  else if (data?.outstanding === null) patch.requirements_outstanding = null;
+  if (Object.keys(patch).length > 0) await updateBachsAccountRow(accountId, patch);
+  await syncBachsAccountRow(accountId);
+}
+
+async function handleBachsCapabilityUpdated(event: any, data: any): Promise<void> {
+  const accountId = bachsAccountIdFromEvent(event, data);
+  if (!accountId) return;
+  const capability = String(data?.capability ?? '').toLowerCase();
+  // capability.updated still carries legacy names; accept the new `payouts` name too.
+  if (capability === 'payouts' || capability === 'transfers') {
+    const status = typeof data?.status === 'string' ? data.status.toLowerCase() : undefined;
+    const patch: Record<string, unknown> = {};
+    if (status) {
+      patch.payouts_status = status;
+      patch.payouts_enabled = status === 'active';
+      patch.details_submitted = status === 'active';
+    }
+    if (typeof data?.reason === 'string' || data?.reason === null) {
+      patch.payouts_status_reason = data.reason ?? null;
+    }
+    if (Object.keys(patch).length > 0) await updateBachsAccountRow(accountId, patch);
+  }
+  await syncBachsAccountRow(accountId);
+}
+
+async function handleBachsPayoutDestinationApproved(event: any, data: any): Promise<void> {
+  const accountId = bachsAccountIdFromEvent(event, data) ?? (typeof event?.organization_id === 'string' ? event.organization_id : null);
+  const destinationId = typeof data?.destination_id === 'string' ? data.destination_id : '';
+  if (!accountId || !destinationId) return;
+  const patch: Record<string, unknown> = {};
+  if (data?.is_usable !== false) {
+    patch.payout_destination_id = destinationId;
+    patch.payouts_enabled = true;
+    patch.payouts_status = 'active';
+  }
+  if (typeof data?.status_reason === 'string' || data?.status_reason === null) {
+    patch.payouts_status_reason = data.status_reason ?? null;
+  }
+  if (Object.keys(patch).length > 0) await updateBachsAccountRow(accountId, patch);
+  await syncBachsAccountRow(accountId);
+}
+
+/**
+ * Verifies a Bachs webhook (V2 signature with legacy fallback) and applies it. Bachs retries on
+ * non-2xx, so processing errors return 500. Browser events and redirects are never trusted.
+ */
+export async function handleBachsWebhook(
+  rawBody: Buffer,
+  headers: bachs.BachsWebhookHeaders = {},
+): Promise<PaymentResult> {
+  let scheme: string | null;
+  try {
+    scheme = bachs.verifyWebhookSignature(rawBody, headers);
+  } catch (e) {
+    return failure(e);
+  }
+  if (!scheme) return fail(401, 'Invalid signature');
+
+  let event: any;
+  try {
+    event = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return fail(400, 'Invalid JSON');
+  }
+  if (
+    !event ||
+    typeof event !== 'object' ||
+    typeof event.id !== 'string' ||
+    !/^evt_[A-Za-z0-9_]+$/.test(event.id) ||
+    typeof event.type !== 'string' ||
+    !event.type
+  ) {
+    return fail(400, 'Invalid event');
+  }
+
+  const data = event.data && typeof event.data === 'object' ? event.data : {};
+  const eventRecordId = `bachs:${event.id}`;
+  const providerReference =
+    typeof data.checkout_id === 'string'
+      ? data.checkout_id
+      : typeof data.charge_id === 'string'
+        ? data.charge_id
+        : typeof data.refund_id === 'string'
+          ? data.refund_id
+          : typeof data.withdrawal_id === 'string'
+            ? data.withdrawal_id
+            : typeof data.reference === 'string'
+              ? data.reference
+              : null;
+
+  let orderId: string | null = null;
+  try {
+    if (event.type.startsWith('checkout.') || event.type.startsWith('collection.')) {
+      orderId = await resolveBachsOrderId(data);
+    }
+  } catch (e) {
+    console.warn('Could not resolve Bachs order for event', event.id, e);
+  }
+
+  try {
+    // Persist before doing any slow work. Duplicate deliveries still run through idempotent
+    // fulfilment, which is what makes retries and out-of-order events safe.
+    await recordEvent(eventRecordId, 'bachs', event.type, {
+      payload: event,
+      providerReference,
+      orderId,
+    });
+
+    if (event.type === 'checkout.completed') {
+      const paymentStatus = String(data?.payment_status ?? '').toLowerCase();
+      const checkoutId = typeof data?.checkout_id === 'string' ? data.checkout_id : '';
+      if (checkoutId && (paymentStatus === 'paid' || paymentStatus === 'succeeded')) {
+        await fulfilBachsCheckout(checkoutId, orderId);
+      }
+    } else if (event.type === 'collection.succeeded') {
+      const status = String(data?.status ?? '').toUpperCase();
+      if (!status || status === 'SUCCEEDED' || status === 'ACCEPTED' || status === 'OVERPAID') {
+        const checkoutId =
+          typeof data?.checkout_id === 'string' && data.checkout_id
+            ? data.checkout_id
+            : orderId
+              ? await latestBachsCheckoutId(orderId)
+              : null;
+        if (checkoutId) await fulfilBachsCheckout(checkoutId, orderId);
+      }
+    } else if (event.type === 'collection.failed') {
+      // Not final: the checkout stays open so the buyer can retry. Never cancel the order here.
+      if (orderId) {
+        try {
+          await notifyPaymentFailed({
+            orderId,
+            attemptKey: event.id,
+            reason:
+              typeof data?.reason === 'string'
+                ? data.reason
+                : typeof data?.message === 'string'
+                  ? data.message
+                  : null,
+          });
+        } catch (emailError) {
+          console.warn('Bachs payment failed email skipped:', emailError);
+        }
+      }
+    } else if (event.type === 'checkout.expired') {
+      const checkoutId = typeof data?.checkout_id === 'string' ? data.checkout_id : '';
+      if (checkoutId) {
+        // Keep the order pending: a bank transfer already on its way can still complete later.
+        const { error } = await supabaseAdmin()
+          .from('bachs_checkout_sessions')
+          .update({ status: 'expired', updated_at: new Date().toISOString() })
+          .eq('checkout_id', checkoutId)
+          .eq('status', 'open');
+        if (error && !isMissingTable(error)) throw error;
+      }
+    } else if (event.type === 'refund.paid' || event.type === 'refund.failed') {
+      await handleBachsRefundEvent(event.type, data);
+    } else if (event.type === 'payout.paid' || event.type === 'payout.failed') {
+      await handleBachsPayoutEvent(event.type, data);
+    } else if (event.type === 'account.updated') {
+      await handleBachsAccountUpdated(event, data);
+    } else if (event.type === 'capability.updated') {
+      await handleBachsCapabilityUpdated(event, data);
+    } else if (event.type === 'payout_destination.approved') {
+      await handleBachsPayoutDestinationApproved(event, data);
+    }
+    // transfer.created and unknown events are acknowledged without further work.
+
+    await markEventProcessed(eventRecordId);
+    return { status: 200, body: { received: true } };
+  } catch (e) {
+    console.error('Bachs webhook processing failed:', e);
+    await markEventError(eventRecordId, e).catch(markError =>
+      console.error('Could not flag webhook event:', markError),
+    );
+    await sendOpsAlert({
+      key: `ops:payment-webhook:bachs:${eventRecordId}`,
+      kind: 'payment_webhook_failure',
+      title: `Bachs webhook failed: ${event.type}`,
+      detail: e instanceof Error ? e.message : String(e),
+      fields: [
+        { label: 'Event', value: event.type },
+        { label: 'Record', value: eventRecordId },
+        { label: 'Reference', value: providerReference || 'n/a' },
+        ...(orderId ? [{ label: 'Order', value: orderId }] : []),
+      ],
+      linkPath: '/admin',
+    }).catch(() => undefined);
+    return fail(500, 'Could not process event');
+  }
+}
+
 /**
  * Verifies the Stripe webhook signature and handles payment and account events.
  * Stripe retries on non-2xx, so processing errors return 500.
@@ -3600,16 +4804,31 @@ async function fulfilOrder(
     return;
   }
 
+  const claim: Record<string, unknown> = {
+    status: 'paid',
+    paid_at: new Date().toISOString(),
+    provider_transaction_id: result.providerTransactionId,
+  };
+  if (result.providerChargeId) claim.provider_charge_id = result.providerChargeId;
+  if (result.processingFeeMinor !== undefined) claim.processing_fee_minor = result.processingFeeMinor;
   const { error: claimError } = await db
     .from('orders')
-    .update({
-      status: 'paid',
-      paid_at: new Date().toISOString(),
-      provider_transaction_id: result.providerTransactionId,
-    })
+    .update(claim)
     .eq('id', orderId)
     .eq('status', 'pending');
   if (claimError) throw claimError;
+
+  if (provider === 'bachs') {
+    // Covers `open` and `expired` attempts: a bank transfer that was already on its way can still
+    // complete after checkout.expired, and that late payment fulfils the same order.
+    const { error: sessionError } = await db
+      .from('bachs_checkout_sessions')
+      .update({ status: 'completed', updated_at: new Date().toISOString() })
+      .eq('order_id', orderId);
+    if (sessionError && !isMissingTable(sessionError)) {
+      console.warn('Could not mark Bachs checkout session completed:', sessionError);
+    }
+  }
 
   await grantOrder(orderId);
 }
@@ -3827,10 +5046,16 @@ async function grantCommunityMembership(order: OrderRow): Promise<void> {
   const communityRef = fs.doc(`communities/${order.target_id}`);
   const memberRef = fs.doc(`communities/${order.target_id}/members/${order.buyer_id}`);
   const now = new Date().toISOString();
+  let grantedNewMember = false;
+  let communityName = '';
 
   await fs.runTransaction(async tx => {
+    grantedNewMember = false;
     const [memberSnap, communitySnap] = await Promise.all([tx.get(memberRef), tx.get(communityRef)]);
     if (!communitySnap.exists) throw new Error('Community no longer exists');
+    const communityData = communitySnap.data() ?? {};
+    communityName =
+      (typeof communityData.name === 'string' && communityData.name.trim()) || 'your community';
 
     const existing = memberSnap.exists ? memberSnap.data() : null;
     if (existing && (existing.lastOrderId === order.id || existing.orderId === order.id)) return;
@@ -3867,12 +5092,29 @@ async function grantCommunityMembership(order: OrderRow): Promise<void> {
     base.renewalCancelledAt = null;
 
     if (!memberSnap.exists) {
+      grantedNewMember = true;
       tx.set(memberRef, base);
       tx.update(communityRef, { memberCount: FieldValue.increment(1) });
     } else {
       tx.set(memberRef, { ...existing, ...base }, { merge: true });
     }
   });
+
+  // New paid members (direct checkout or after approval) get the acceptance email in addition to
+  // their order receipt. Renewals and replayed webhooks do not trigger it again.
+  if (grantedNewMember) {
+    try {
+      await sendCommunityAcceptedEmail({
+        communityId: order.target_id,
+        communityName: communityName || 'your community',
+        applicantId: order.buyer_id,
+        mode: 'accepted',
+        cycleKey: `order:${order.id}`,
+      });
+    } catch (emailError) {
+      console.warn('Community acceptance email skipped:', emailError);
+    }
+  }
 }
 
 /**
@@ -3903,11 +5145,18 @@ async function grantPlatformSubscription(order: OrderRow): Promise<void> {
 
   const fs = firestoreAdmin();
   const ref = fs.doc(`users/${order.buyer_id}`);
+  let mirrorUntilMs: number | null = null;
   await fs.runTransaction(async tx => {
     const snap = await tx.get(ref);
     if (!snap.exists) throw new Error('Premium buyer account no longer exists');
     const existing = snap.data() ?? {};
-    if (existing.premiumLastOrderId === order.id) return;
+    if (existing.premiumLastOrderId === order.id) {
+      mirrorUntilMs =
+        typeof existing.premiumUntilMs === 'number' && Number.isFinite(existing.premiumUntilMs)
+          ? existing.premiumUntilMs
+          : null;
+      return;
+    }
 
     const existingUntil = existing.premiumUntil ? Date.parse(existing.premiumUntil) : 0;
     const start = Math.max(Date.now(), Number.isFinite(existingUntil) ? existingUntil : 0);
@@ -3919,6 +5168,7 @@ async function grantPlatformSubscription(order: OrderRow): Promise<void> {
       until = addMonthsIso(start, interval === 'year' ? 12 : 1);
     }
     const untilMs = Date.parse(until);
+    mirrorUntilMs = Number.isFinite(untilMs) ? untilMs : null;
 
     tx.set(
       ref,
@@ -3939,6 +5189,7 @@ async function grantPlatformSubscription(order: OrderRow): Promise<void> {
       { merge: true },
     );
   });
+  await mirrorPremiumToSupabase(order.buyer_id, { isPremium: true, premiumUntilMs: mirrorUntilMs });
 }
 
 /** Applies a boost to the event. Stacks on an active boost of the same placement. Keyed by order id. */
@@ -4010,7 +5261,7 @@ export async function getCreatorBalance(authorization?: string): Promise<Payment
       db.rpc('creator_balance_for', { p_creator: uid }),
       db
         .from('creator_payouts')
-        .select('id, amount_cents, currency, status, failure_reason, created_at, paid_at')
+        .select('id, amount_cents, currency, status, failure_reason, created_at, paid_at, fee_cents')
         .eq('creator_id', uid)
         .order('created_at', { ascending: false })
         .limit(20),
@@ -4023,14 +5274,27 @@ export async function getCreatorBalance(authorization?: string): Promise<Payment
         .limit(20),
       db
         .from('creator_accounts')
-        .select('provider, bank_code, account_name, account_last4, payouts_enabled, transfer_recipient_code')
+        .select(
+          'provider, bank_code, bank_name, account_name, account_last4, payouts_enabled, transfer_recipient_code, payout_destination_id, payouts_status, payouts_status_reason, requirements_outstanding',
+        )
         .eq('user_id', uid)
         .maybeSingle(),
     ]);
     if (balanceRes.error) throw balanceRes.error;
-    if (payoutRes.error) throw payoutRes.error;
+    if (payoutRes.error && !isMissingColumn(payoutRes.error)) throw payoutRes.error;
     if (earningRes.error) throw earningRes.error;
-    if (accountRes.error) throw accountRes.error;
+    if (accountRes.error && !isMissingColumn(accountRes.error)) throw accountRes.error;
+    let account: any = accountRes.error ? null : accountRes.data;
+    if (accountRes.error) {
+      // Pre-migration fallback: read the columns that existed before Bachs.
+      const fallback = await db
+        .from('creator_accounts')
+        .select('provider, bank_code, account_name, account_last4, payouts_enabled, transfer_recipient_code')
+        .eq('user_id', uid)
+        .maybeSingle();
+      if (fallback.error) throw fallback.error;
+      account = fallback.data;
+    }
 
     // Naira is the payout currency. USD balances from the legacy Stripe adapter stay visible but
     // are not withdrawable through this deployment.
@@ -4157,16 +5421,25 @@ export async function getCreatorBalance(authorization?: string): Promise<Payment
         payoutsComingSoon: PAYOUTS_COMING_SOON,
         holdDays: payoutHoldDays(),
         minWithdrawalCents: MIN_WITHDRAWAL_CENTS.NGN,
-        payoutAccount: accountRes.data
+        payoutAccount: account
           ? {
-              provider: accountRes.data.provider,
-              bankCode: accountRes.data.bank_code,
-              accountName: accountRes.data.account_name,
-              accountLast4: accountRes.data.account_last4,
-              payoutsEnabled: !!accountRes.data.payouts_enabled,
-              ready: accountRes.data.provider === 'paystack' && !!accountRes.data.transfer_recipient_code,
+              provider: account.provider,
+              bankCode: account.bank_code,
+              bankName: account.bank_name ?? null,
+              accountName: account.account_name,
+              accountLast4: account.account_last4,
+              payoutsEnabled: !!account.payouts_enabled,
+              payoutsStatus: account.payouts_status ?? null,
+              payoutsStatusReason: account.payouts_status_reason ?? null,
+              payoutDestinationId: account.payout_destination_id ?? null,
+              ready:
+                account.provider === 'bachs'
+                  ? !!account.payout_destination_id &&
+                    (!!account.payouts_enabled || account.payouts_status === 'active')
+                  : account.provider === 'paystack' && !!account.transfer_recipient_code,
             }
           : null,
+        payoutFeeCents: bachsPayoutFeeCents(0, 'NGN'),
         payouts: payoutRes.data ?? [],
         earnings,
       },
@@ -4177,10 +5450,169 @@ export async function getCreatorBalance(authorization?: string): Promise<Payment
   }
 }
 
+async function releaseFailedPayout(
+  db: any,
+  input: { payoutId: string; creatorId: string; amountCents: number; currency: 'NGN' | 'USD'; reason: string },
+): Promise<void> {
+  const { error } = await db.rpc('settle_creator_payout', {
+    p_payout_id: input.payoutId,
+    p_status: 'failed',
+    p_failure_reason: input.reason,
+  });
+  if (error) console.error('Could not release failed payout', input.payoutId, error);
+  try {
+    await notifyPayoutUpdate({
+      payoutId: input.payoutId,
+      status: 'failed',
+      creatorId: input.creatorId,
+      amountCents: input.amountCents,
+      currency: input.currency,
+      failureReason: input.reason,
+    });
+  } catch (emailError) {
+    console.warn('Payout failure email skipped:', emailError);
+  }
+}
+
 /**
- * Withdraws from the creator's Kith balance to their Paystack bank account. The balance is reserved
- * in Postgres before the transfer, so two requests can't spend the same funds. A transfer that
- * Paystack accepts but has not completed yet stays `pending` and is settled by the transfer webhook.
+ * Pays out from the creator's Bachs connected account to their saved payout destination. The
+ * requested amount is what the creator receives; the Bachs payout fee is charged on top and was
+ * already reserved in their Kith ledger. If the connected account's available balance is short
+ * (fee timing, legacy platform-charged sales, refunds), the platform bridges the gap first.
+ */
+async function completeBachsWithdrawal(
+  db: any,
+  input: {
+    creatorId: string;
+    payoutId: string;
+    accountId: string;
+    destinationId: string;
+    amountCents: number;
+    feeCents: number;
+    currency: 'NGN' | 'USD';
+  },
+): Promise<PaymentResult> {
+  const { creatorId, payoutId, accountId, destinationId, amountCents, feeCents, currency } = input;
+  const totalDebit = amountCents + feeCents;
+
+  let shortfall = 0;
+  try {
+    const balances = await bachs.getBalances(accountId);
+    const entry = (balances.balances ?? []).find(b => String(b.currency).toUpperCase() === currency);
+    let accountAvailable = 0;
+    if (entry && typeof entry.available_balance === 'string') {
+      try {
+        accountAvailable = bachs.fromAmountString(entry.available_balance, currency);
+      } catch {
+        accountAvailable = 0;
+      }
+    }
+    shortfall = Math.max(0, totalDebit - accountAvailable);
+  } catch (e) {
+    console.warn(
+      'Could not read Bachs balance for payout; trying payout directly:',
+      e instanceof Error ? e.message : e,
+    );
+  }
+
+  if (shortfall > 0) {
+    try {
+      await bachs.createTransfer({
+        destination: accountId,
+        amountMinor: shortfall,
+        currency,
+        reference: `payout-topup-${payoutId}`,
+        idempotencyKey: `payout-topup-${payoutId}`,
+        metadata: { payoutId, reason: 'payout_shortfall' },
+      });
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : 'Could not fund payout';
+      await releaseFailedPayout(db, { payoutId, creatorId, amountCents, currency, reason });
+      throw new CheckoutError(502, 'We could not fund this payout right now. Try again in a moment.');
+    }
+  }
+
+  let payout: bachs.BachsPayout;
+  try {
+    payout = await bachs.createPayout({
+      accountId,
+      destination: destinationId,
+      amountMinor: amountCents,
+      currency,
+      reference: payoutId,
+      narration: 'Kith creator payout',
+      idempotencyKey: `withdrawal-${payoutId}`,
+    });
+  } catch (e) {
+    const reason = e instanceof Error ? e.message : 'Bachs could not start the payout';
+    await releaseFailedPayout(db, { payoutId, creatorId, amountCents, currency, reason });
+    throw e;
+  }
+
+  const providerStatus = String(payout.status ?? '').toLowerCase();
+  const providerPayoutId = payout?.id ?? null;
+
+  // Record provider ids as soon as they exist; the webhook may arrive before we finish.
+  if (providerPayoutId) {
+    const { error: updateError } = await db
+      .from('creator_payouts')
+      .update({
+        provider_transfer_id: providerPayoutId,
+        provider_payout_id: providerPayoutId,
+        payout_destination_id: destinationId,
+        fee_cents: feeCents,
+      })
+      .eq('id', payoutId);
+    if (updateError && !isMissingColumn(updateError)) {
+      console.error('Could not store Bachs payout reference', payoutId, updateError);
+    }
+  }
+
+  if (providerStatus === 'failed') {
+    const reason = payout.failure_reason || 'Bachs could not complete the payout';
+    await releaseFailedPayout(db, { payoutId, creatorId, amountCents, currency, reason });
+    throw new CheckoutError(502, 'Bachs could not complete the payout. Try again in a moment.');
+  }
+
+  if (providerStatus === 'completed' || providerStatus === 'paid' || providerStatus === 'succeeded') {
+    const { error: settleError } = await db.rpc('settle_creator_payout', {
+      p_payout_id: payoutId,
+      p_status: 'paid',
+      p_transfer_id: providerPayoutId,
+    });
+    if (settleError) console.error('Could not settle payout', payoutId, settleError);
+    try {
+      await notifyPayoutUpdate({ payoutId, status: 'paid', creatorId, amountCents, currency });
+    } catch (emailError) {
+      console.warn('Payout paid email skipped:', emailError);
+    }
+    return { status: 200, body: { payoutId, status: 'paid', amountCents, currency } };
+  }
+
+  try {
+    await notifyPayoutUpdate({ payoutId, status: 'pending', creatorId, amountCents, currency });
+  } catch (emailError) {
+    console.warn('Payout pending email skipped:', emailError);
+  }
+
+  return {
+    status: 202,
+    body: {
+      payoutId,
+      status: 'pending',
+      amountCents,
+      currency,
+      feeCents,
+      message: 'Your transfer is on its way. It usually arrives within a few minutes.',
+    },
+  };
+}
+
+/**
+ * Withdraws from the creator's Kith balance to their saved payout destination (Bachs bank account
+ * by default, or legacy Paystack recipient). The balance is reserved in Postgres before the
+ * provider call, so two requests can't spend the same funds. Pending payouts are settled by
+ * webhooks.
  */
 export async function requestWithdrawal(body: any, authorization?: string): Promise<PaymentResult> {
   const caller = await callerFromAuthHeader(authorization);
@@ -4203,34 +5635,69 @@ export async function requestWithdrawal(body: any, authorization?: string): Prom
   try {
     const { data: account, error: accountError } = await db
       .from('creator_accounts')
-      .select('provider, payouts_enabled, transfer_recipient_code')
+      .select(
+        'provider, payouts_enabled, transfer_recipient_code, provider_account_id, payout_destination_id, payouts_status',
+      )
       .eq('user_id', uid)
       .maybeSingle();
     if (accountError) throw accountError;
-    if (!account || account.provider !== 'paystack' || !account.payouts_enabled) {
-      throw new CheckoutError(400, 'Add your bank details before withdrawing');
+
+    const isBachs = account?.provider === 'bachs';
+    if (isBachs) {
+      if (!account.provider_account_id) {
+        throw new CheckoutError(400, 'Set up payouts before withdrawing');
+      }
+      const payoutsActive = !!account.payouts_enabled || account.payouts_status === 'active';
+      if (!payoutsActive || !account.payout_destination_id) {
+        throw new CheckoutError(400, 'Finish payout setup before withdrawing');
+      }
+    } else {
+      if (!account || account.provider !== 'paystack' || !account.payouts_enabled) {
+        throw new CheckoutError(400, 'Add your bank details before withdrawing');
+      }
+      if (!account.transfer_recipient_code) {
+        throw new CheckoutError(400, 'Re-enter your bank details to finish payout setup');
+      }
     }
-    if (!account.transfer_recipient_code) {
-      throw new CheckoutError(400, 'Re-enter your bank details to finish payout setup');
-    }
+
+    const feeCents = isBachs ? bachsPayoutFeeCents(amountCents, currency) : 0;
 
     const { data: balances, error: balanceError } = await db.rpc('creator_balance_for', { p_creator: uid });
     if (balanceError) throw balanceError;
     const available = Number((balances ?? []).find((r: any) => r.currency === currency)?.available_cents ?? 0);
-    if (available < amountCents) {
-      throw new CheckoutError(400, `You can withdraw up to ${moneyLabel(Math.max(available, 0), currency)} right now`);
+    const withdrawable = Math.max(0, available - feeCents);
+    if (available < amountCents + feeCents) {
+      throw new CheckoutError(
+        400,
+        feeCents > 0
+          ? `You can withdraw up to ${moneyLabel(withdrawable, currency)} after the ${moneyLabel(feeCents, currency)} payout fee`
+          : `You can withdraw up to ${moneyLabel(Math.max(available, 0), currency)} right now`,
+      );
     }
 
     const { data: payoutId, error: reserveError } = await db.rpc('request_creator_payout', {
       p_creator: uid,
       p_amount_cents: amountCents,
       p_currency: currency,
+      p_fee_cents: feeCents,
     });
     if (reserveError) {
       if (/insufficient balance/i.test(reserveError.message)) {
         throw new CheckoutError(400, 'That amount is more than your available balance');
       }
       throw reserveError;
+    }
+
+    if (isBachs) {
+      return await completeBachsWithdrawal(db, {
+        creatorId: uid,
+        payoutId: String(payoutId),
+        accountId: String(account.provider_account_id),
+        destinationId: String(account.payout_destination_id),
+        amountCents,
+        feeCents,
+        currency,
+      });
     }
 
     let transfer: paystack.PaystackTransfer;
@@ -4376,6 +5843,9 @@ export async function createPayoutAccount(body: any, authorization?: string): Pr
       .eq('user_id', uid)
       .maybeSingle();
     if (existingError) throw existingError;
+    if (existing && existing.provider === 'bachs') {
+      return fail(409, 'Your payouts are set up through Bachs. Use payout setup to change your bank account.');
+    }
     if (existing && existing.provider !== 'paystack') {
       return fail(409, 'Your payout account uses a different provider. Contact support to change it.');
     }
@@ -4460,19 +5930,28 @@ function moneyLabel(minor: number, currency: string): string {
 
 function toPayoutSummary(row: {
   bank_code: string | null;
+  bank_name?: string | null;
   account_name: string | null;
   account_last4: string | null;
   provider?: string;
   payouts_enabled?: boolean;
+  payouts_status?: string | null;
+  payout_destination_id?: string | null;
   transfer_recipient_code?: string | null;
 }) {
+  const provider = row.provider ?? 'paystack';
   return {
     bankCode: row.bank_code,
+    bankName: row.bank_name ?? null,
     accountName: row.account_name,
     accountLast4: row.account_last4,
-    provider: row.provider ?? 'paystack',
+    provider,
     payoutsEnabled: row.payouts_enabled ?? true,
-    ready: !!(row.transfer_recipient_code ?? row.account_last4),
+    payoutsStatus: row.payouts_status ?? null,
+    ready:
+      provider === 'bachs'
+        ? !!row.payout_destination_id && (!!row.payouts_enabled || row.payouts_status === 'active')
+        : !!(row.transfer_recipient_code ?? row.account_last4),
   };
 }
 
@@ -4531,13 +6010,18 @@ export async function createRefund(body: any, authorization?: string): Promise<P
     const db = supabaseAdmin();
     const { data: order, error: orderError } = await db
       .from('orders')
-      .select('id, buyer_id, status, currency, total_cents, provider, provider_transaction_id')
+      .select(
+        'id, buyer_id, seller_id, status, currency, total_cents, provider, provider_transaction_id, provider_charge_id, metadata',
+      )
       .eq('id', orderId)
       .maybeSingle();
     if (orderError) throw orderError;
     if (!order) return fail(404, 'Order not found');
-    if (order.provider !== 'paystack') {
-      return fail(400, 'Refunds are available for Paystack payments only right now');
+    if (order.provider !== 'paystack' && order.provider !== 'bachs') {
+      return fail(400, 'Refunds are available for Paystack and Bachs payments only');
+    }
+    if (order.provider === 'bachs' && !order.provider_charge_id && !order.provider_transaction_id) {
+      return fail(400, 'This payment cannot be refunded automatically because its charge reference is missing');
     }
     if (order.status !== 'paid' && order.status !== 'partially_refunded') {
       return fail(400, 'Only paid orders can be refunded');
@@ -4610,6 +6094,7 @@ export async function createRefund(body: any, authorization?: string): Promise<P
         p_creator_amount_cents: creatorDebit,
         p_reason: reason,
         p_note: note,
+        p_provider: order.provider,
       });
       if (reserveError) {
         if (/insufficient available balance/i.test(reserveError.message)) {
@@ -4624,6 +6109,115 @@ export async function createRefund(body: any, authorization?: string): Promise<P
         throw reserveError;
       }
 
+      // Both providers reserve the creator share before calling out; a provider failure releases it.
+      const failRefund = async (message: string) => {
+        await db.rpc('fail_creator_refund', { p_refund_id: refundId, p_reason: message });
+        try {
+          await notifyRefundUpdate({ refundId: String(refundId), status: 'failed' });
+        } catch (emailError) {
+          console.warn('Refund failure email skipped:', emailError);
+        }
+      };
+
+      if (order.provider === 'bachs') {
+        const chargeId = order.provider_charge_id || order.provider_transaction_id;
+        let providerRefund: bachs.BachsRefund;
+        try {
+          providerRefund = await bachs.createRefund({
+            chargeId,
+            reference: `refund-${refundId}`,
+            amountMinor: amount,
+            reason: note ? `${reason}: ${note}`.slice(0, 500) : reason,
+            idempotencyKey: `refund-${refundId}`,
+          });
+        } catch (e) {
+          const message = e instanceof Error ? e.message : 'Bachs could not process the refund';
+          await failRefund(message);
+          throw e;
+        }
+
+        const providerStatus = String(providerRefund?.status ?? '').toLowerCase();
+        const providerRefundId =
+          providerRefund?.refund_id !== undefined && providerRefund?.refund_id !== null
+            ? String(providerRefund.refund_id)
+            : null;
+
+        if (providerStatus === 'failed' || providerStatus === 'cancelled') {
+          await failRefund('Bachs rejected the refund');
+          throw new CheckoutError(502, 'Bachs could not process the refund. Try again in a moment.');
+        }
+
+        // Take the creator's share back from their connected account when the sale was a destination
+        // charge. Best effort: the Kith ledger already debited the creator; if the connected
+        // account is short, the next payout or reconciliation recovers it.
+        if (creatorDebit > 0 && order.metadata?.bachsSplit && order.seller_id === item.creator_id) {
+          try {
+            const { data: sellerAccount } = await db
+              .from('creator_accounts')
+              .select('provider, provider_account_id')
+              .eq('user_id', item.creator_id)
+              .maybeSingle();
+            if (sellerAccount?.provider === 'bachs' && sellerAccount.provider_account_id) {
+              await bachs.createTransfer({
+                accountId: String(sellerAccount.provider_account_id),
+                destination: 'self',
+                amountMinor: creatorDebit,
+                currency: item.currency as 'NGN' | 'USD',
+                reference: `refund-clawback-${refundId}`,
+                idempotencyKey: `refund-clawback-${refundId}`,
+                metadata: { refundId: String(refundId), orderId },
+              });
+            }
+          } catch (clawbackError) {
+            console.warn('Bachs refund clawback skipped:', refundId, clawbackError);
+          }
+        }
+
+        if (providerStatus !== 'success') {
+          // Bachs accepted the refund but it is still processing; the webhook settles it.
+          if (providerRefundId) {
+            const { error: refError } = await db
+              .from('order_refunds')
+              .update({ provider_refund_id: providerRefundId })
+              .eq('id', refundId);
+            if (refError) console.warn('Could not store Bachs refund reference', refundId, refError);
+          }
+          refunds.push({
+            id: String(refundId),
+            orderItemId: item.id,
+            amountCents: amount,
+            creatorAmountCents: creatorDebit,
+            status: 'pending',
+            providerRefundId,
+            productId: item.product_id,
+          });
+          continue;
+        }
+
+        const { error: settleError } = await db.rpc('settle_creator_refund', {
+          p_refund_id: refundId,
+          p_provider_refund_id: providerRefundId,
+        });
+        if (settleError) throw settleError;
+
+        try {
+          await notifyRefundUpdate({ refundId: String(refundId), status: 'completed' });
+        } catch (emailError) {
+          console.warn('Refund completion email skipped:', emailError);
+        }
+
+        refunds.push({
+          id: String(refundId),
+          orderItemId: item.id,
+          amountCents: amount,
+          creatorAmountCents: creatorDebit,
+          status: 'succeeded',
+          providerRefundId,
+          productId: item.product_id,
+        });
+        continue;
+      }
+
       let providerRefund: paystack.PaystackRefund;
       try {
         providerRefund = await paystack.refundTransaction({
@@ -4634,12 +6228,7 @@ export async function createRefund(body: any, authorization?: string): Promise<P
         });
       } catch (e) {
         const message = e instanceof Error ? e.message : 'Paystack could not process the refund';
-        await db.rpc('fail_creator_refund', { p_refund_id: refundId, p_reason: message });
-        try {
-          await notifyRefundUpdate({ refundId: String(refundId), status: 'failed' });
-        } catch (emailError) {
-          console.warn('Refund failure email skipped:', emailError);
-        }
+        await failRefund(message);
         throw e;
       }
 
@@ -4650,15 +6239,7 @@ export async function createRefund(body: any, authorization?: string): Promise<P
           : null;
 
       if (providerStatus === 'failed' || providerStatus === 'reversed') {
-        await db.rpc('fail_creator_refund', {
-          p_refund_id: refundId,
-          p_reason: 'Paystack rejected the refund',
-        });
-        try {
-          await notifyRefundUpdate({ refundId: String(refundId), status: 'failed' });
-        } catch (emailError) {
-          console.warn('Refund failure email skipped:', emailError);
-        }
+        await failRefund('Paystack rejected the refund');
         throw new CheckoutError(502, 'Paystack could not process the refund. Try again in a moment.');
       }
 

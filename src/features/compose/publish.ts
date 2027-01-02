@@ -11,7 +11,11 @@ import { toast } from 'react-hot-toast';
 import { auth, db, handleFirestoreError, OperationType } from '../../firebase';
 import { isEmailVerified } from '../auth/verification';
 import { getDownloadURL, ref, uploadBytesResumable } from '../../lib/storage';
-import { attachFeedMediaToPost, uploadFeedImage } from '../../lib/media/client';
+import {
+  attachFeedMediaToPost,
+  readVideoDimensions,
+  uploadFeedImage,
+} from '../../lib/media/client';
 import { createNotification } from '../../lib/notifications';
 import { resolvePostNotificationRecipients } from '../../lib/postNotifications';
 import { updateDailyStats } from '../../lib/stats';
@@ -91,6 +95,8 @@ function uploadOne(
 
   if (media.type === 'video') {
     progress.media(media.id, { status: 'uploading', progress: 0 });
+    // Read dimensions while the bytes upload so the feed can reserve the video's box.
+    const dimensions = readVideoDimensions(media.file).catch(() => null);
     const storageRef = ref(null, `posts/${userId}/${Date.now()}_${crypto.randomUUID().slice(0, 8)}_${media.file.name}`);
     const task = uploadBytesResumable(storageRef, media.file);
     task.on('state_changed', (snapshot) => {
@@ -101,8 +107,13 @@ function uploadOne(
 
     return task.done
       .then(() => getDownloadURL(storageRef))
-      .then((url) => {
-        uploads[media.id] = { kind: 'video', url };
+      .then(async (url) => {
+        const size = await dimensions;
+        uploads[media.id] = {
+          kind: 'video',
+          url,
+          ...(size ? { width: size.width, height: size.height } : {}),
+        };
         progress.media(media.id, { status: 'ready', progress: 100 });
       })
       .catch((error) => {
@@ -183,7 +194,21 @@ export async function publishPost(
   const uploadedMedia = draft.media
     .map((media) => uploads[media.id])
     .filter((upload): upload is UploadedDraftMedia => !!upload)
-    .map((upload) => (upload.kind === 'video' ? { type: 'video', url: upload.url } : upload.postMedia));
+    .map((upload) =>
+      upload.kind === 'video'
+        ? {
+            type: 'video' as const,
+            url: upload.url,
+            ...(upload.width && upload.height
+              ? {
+                  width: upload.width,
+                  height: upload.height,
+                  aspectRatio: upload.width / upload.height,
+                }
+              : {}),
+          }
+        : upload.postMedia,
+    );
 
   const allTags = mergeTags(draft.hashtags, extractHashtags(draft.plainContent));
   const typedHandles = new Set(

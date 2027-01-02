@@ -65,6 +65,7 @@ import StudioSettings from './pages/studio/StudioSettings';
 import LovePagesPage from './pages/love/LovePagesPage';
 import LovePageEditor from './pages/love/LovePageEditor';
 import LovePageView from './pages/love/LovePageView';
+import BachsCheckout from './features/checkout/BachsCheckout';
 
 // Components
 import AppSidebar from './components/AppSidebar';
@@ -133,10 +134,19 @@ function AppRoutes({ user, onboardingRequired }: { user: any, onboardingRequired
   const isOnboardingPath = location.pathname === '/onboarding';
   const isResetPasswordPath = location.pathname === '/reset-password';
   const isVerifyEmailPath = location.pathname === '/verify-email';
+  // A buyer who is already mid-payment must be able to finish at checkout.
+  const isCheckoutPath = location.pathname.startsWith('/checkout/');
 
   // Signed-in users finish onboarding before anything else, and can't revisit it afterwards.
-  // A password-reset or email-verification link still works while signed in.
-  if (user && onboardingRequired && !isOnboardingPath && !isResetPasswordPath && !isVerifyEmailPath) {
+  // A password-reset, email-verification or checkout link still works while signed in.
+  if (
+    user &&
+    onboardingRequired &&
+    !isOnboardingPath &&
+    !isResetPasswordPath &&
+    !isVerifyEmailPath &&
+    !isCheckoutPath
+  ) {
     return <Navigate to="/onboarding" replace />;
   }
   if (user && !onboardingRequired && isOnboardingPath) {
@@ -177,6 +187,7 @@ function AppRoutes({ user, onboardingRequired }: { user: any, onboardingRequired
       <Route path="/creators/:id" element={<CreatorProfile />} />
       <Route path="/creators/:id/shop" element={<CreatorShop />} />
       <Route path="/love/:id" element={<LovePageView />} />
+      <Route path="/checkout/:orderId" element={<BachsCheckout />} />
       <Route path="/success" element={<Navigate to="/library" replace />} />
       <Route path="/feed" element={priv(<SocialFeed />)} />
       <Route path="/post/:id" element={priv(<PostDetails />)} />
@@ -248,6 +259,8 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
   const isLivePage = location.pathname.includes('/live');
   // The PDF reader owns the whole viewport: no sidebar, nav, banner or compose button.
   const isReaderPage = location.pathname.startsWith('/read/');
+  // Kith's embedded checkout owns the whole viewport too.
+  const isCheckoutPage = location.pathname.startsWith('/checkout/');
 
   // Marketing and discovery pages get the public header/footer. Detail pages
   // (an event, a product, an article, a creator) stay on the public surface too,
@@ -283,7 +296,8 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
     !isVerifyEmailPage &&
     !isOnboardingPage &&
     !isLivePage &&
-    !isReaderPage;
+    !isReaderPage &&
+    !isCheckoutPage;
   // Unverified members see a slim banner across the signed-in app (not on public or onboarding pages).
   const showVerificationBanner =
     !!user &&
@@ -292,7 +306,8 @@ function AppContent({ user, onboardingRequired }: { user: any, onboardingRequire
     !isVerifyEmailPage &&
     !isOnboardingPage &&
     !isLivePage &&
-    !isReaderPage;
+    !isReaderPage &&
+    !isCheckoutPage;
 
   const queryParams = new URLSearchParams(location.search);
   // The community view keeps the open channel in the URL (?view=community&id=…&channelId=…).

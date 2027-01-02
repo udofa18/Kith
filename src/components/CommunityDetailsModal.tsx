@@ -11,9 +11,10 @@ import { LoadingBot } from './loading/LoadingBot';
 import { CommunityIcon, communityHue } from './CommunityCard';
 import { categoryLabel, categoryOf } from '../lib/communityCategories';
 import { canAfford, feeIsRealMoney, feeOf, formatFee } from '../lib/communityPricing';
-import { beginCheckout } from '../lib/payments';
+import { beginCheckout, checkoutUrlFor } from '../lib/payments';
 import { memberAccess } from '../lib/membershipAccess';
 import { awardXP } from '../lib/xp';
+import { notifyCommunityAccepted } from '../lib/emailClient';
 
 export default function CommunityDetailsModal({ isOpen, onClose, communityId, onJoinSuccess, inviteCode }: { 
   isOpen: boolean, 
@@ -191,8 +192,9 @@ export default function CommunityDetailsModal({ isOpen, onClose, communityId, on
       if (realMoney && !isMember && community.creatorId !== auth.currentUser.uid) {
         if (!isPrivateFlag || requestStatus === 'approved') {
           const checkout = await beginCheckout('community_membership', communityId);
-          if (checkout.authorizationUrl) {
-            window.location.assign(checkout.authorizationUrl);
+          const destination = checkoutUrlFor(checkout);
+          if (destination) {
+            window.location.assign(destination);
             return;
           }
           if (await refreshMembership()) {
@@ -207,6 +209,13 @@ export default function CommunityDetailsModal({ isOpen, onClose, communityId, on
       // listener hasn't delivered it yet, re-read rather than charging XP a second time.
       if (requestStatus === 'approved' && !realMoney && !isMember) {
         if (await refreshMembership()) {
+          // Idempotent safety net: approvals made before acceptance emails existed (or when the
+          // admin's email request failed) still get their email when they open the community.
+          void notifyCommunityAccepted({
+            communityId,
+            requestId: auth.currentUser.uid,
+            applicantId: auth.currentUser.uid,
+          });
           toast.success(`Welcome to ${community.name}`);
           if (onJoinSuccess) onJoinSuccess();
           return;
@@ -216,6 +225,11 @@ export default function CommunityDetailsModal({ isOpen, onClose, communityId, on
           return;
         }
         await joinCommunity(auth.currentUser.uid, auth.currentUser.displayName, community, { onboardingAnswers: answers });
+        void notifyCommunityAccepted({
+          communityId,
+          requestId: auth.currentUser.uid,
+          applicantId: auth.currentUser.uid,
+        });
         setIsMember(true);
         toast.success(`Welcome to ${community.name}`);
         if (onJoinSuccess) onJoinSuccess();

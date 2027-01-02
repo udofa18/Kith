@@ -4,6 +4,7 @@ import Dialog from '../../../components/ui/Dialog';
 import { PREMIUM_STYLES, premiumNameClass } from '../../../components/PremiumName';
 import { useCurrentUser } from '../../../contexts/CurrentUserContext';
 import {
+  checkoutUrlFor,
   formatPrice,
   getMyPremium,
   startPremiumCheckout,
@@ -73,8 +74,9 @@ export default function PremiumUpsellCard() {
     setError(null);
     try {
       const result = await startPremiumCheckout(plan.id);
-      if (result.authorizationUrl) {
-        window.location.href = result.authorizationUrl;
+      const destination = checkoutUrlFor(result);
+      if (destination) {
+        window.location.href = destination;
         return;
       }
       setOpen(false);

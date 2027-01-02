@@ -528,13 +528,13 @@ export default function ProductPage() {
                       ) : (
                         <Perk>Scope agreed after checkout</Perk>
                       )}
-                      <Perk>Secure checkout with Paystack</Perk>
+                      <Perk>Secure checkout with Bachs</Perk>
                       <Perk>Message the creator any time</Perk>
                     </>
                   ) : (
                     <>
                       <Perk>Instant access after payment</Perk>
-                      <Perk>Secure checkout with Paystack</Perk>
+                      <Perk>Secure checkout with Bachs</Perk>
                       {isPdf ? (
                         readOnly && !canDownload ? (
                           <Perk>Read in Kith — the original PDF stays private</Perk>

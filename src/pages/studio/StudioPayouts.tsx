@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'react-hot-toast';
 import {
@@ -16,6 +16,7 @@ import { auth } from '../../firebase';
 import { LoadingBot } from '../../components/loading/LoadingBot';
 import {
   formatPrice,
+  getConnectStatus,
   getCreatorBalance,
   requestWithdrawal,
   toMinorUnits,
@@ -33,9 +34,25 @@ const STATUS_STYLES: Record<string, string> = {
   failed: 'bg-destructive/12 text-destructive',
 };
 
+function providerName(provider: string | null | undefined): string {
+  switch ((provider ?? '').toLowerCase()) {
+    case 'bachs':
+      return 'Bachs';
+    case 'paystack':
+      return 'Paystack';
+    case 'stripe':
+      return 'Stripe';
+    default:
+      return '';
+  }
+}
+
 export default function StudioPayouts() {
   const uid = auth.currentUser?.uid ?? '';
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const connectParam = searchParams.get('connect');
+  const [connectChecking, setConnectChecking] = useState(false);
   const [amount, setAmount] = useState('');
   const [withdrawing, setWithdrawing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,11 +69,58 @@ export default function StudioPayouts() {
   const paused = !!balance?.payoutsComingSoon;
   const ready = !!account?.ready;
   const minimum = balance?.minWithdrawalCents ?? 100_000;
+  // Payout fee is charged on Bachs bank payouts only; legacy Paystack recipients keep fee 0.
+  const usesBachsPayouts = account?.provider === 'bachs';
+  const payoutFeeCents = usesBachsPayouts ? Math.max(0, balance?.payoutFeeCents ?? 0) : 0;
+  const withdrawableCents = Math.max(0, naira.availableCents - payoutFeeCents);
+  const providerLabel = account?.provider ? providerName(account.provider) || 'Bachs' : 'Bachs';
+
+  // Back from Bachs hosted onboarding: refresh from Bachs before deciding whether payouts are live,
+  // then drop the one-shot query flag so a reload does not re-run the check.
+  useEffect(() => {
+    if (connectParam !== 'return' && connectParam !== 'refresh') return;
+    let cancelled = false;
+    setConnectChecking(true);
+    (async () => {
+      try {
+        const status = await getConnectStatus();
+        if (cancelled) return;
+        await queryClient.invalidateQueries({ queryKey: ['creator-balance'] });
+        if (cancelled) return;
+        if (status.ready) {
+          toast.success('Payout account ready');
+        } else if (connectParam === 'refresh') {
+          toast.error('Payout setup was not finished. You can resume it any time.');
+        } else {
+          toast('Bachs is still checking your details. This page updates as soon as payouts are active.');
+        }
+      } catch (e) {
+        if (!cancelled) {
+          toast.error(e instanceof Error ? e.message : 'Could not refresh payout status');
+        }
+      } finally {
+        if (!cancelled) {
+          setConnectChecking(false);
+          setSearchParams(
+            prev => {
+              const next = new URLSearchParams(prev);
+              next.delete('connect');
+              return next;
+            },
+            { replace: true },
+          );
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [connectParam, queryClient, setSearchParams]);
 
   useEffect(() => {
     if (!balance) return;
-    setAmount(naira.availableCents > 0 ? String(naira.availableCents / 100) : '');
-  }, [balance?.availableCents]); // eslint-disable-line react-hooks/exhaustive-deps
+    setAmount(withdrawableCents > 0 ? String(withdrawableCents / 100) : '');
+  }, [balance?.availableCents, payoutFeeCents]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const amountCents = (() => {
     if (!amount.trim()) return 0;
@@ -67,11 +131,13 @@ export default function StudioPayouts() {
     }
   })();
 
+  const totalDebitCents = amountCents > 0 ? amountCents + payoutFeeCents : 0;
   const canWithdraw =
     ready &&
     !paused &&
+    !connectChecking &&
     amountCents >= minimum &&
-    amountCents <= naira.availableCents &&
+    totalDebitCents <= naira.availableCents &&
     !withdrawing;
 
   const withdraw = async () => {
@@ -162,6 +228,17 @@ export default function StudioPayouts() {
         </div>
       )}
 
+      {connectChecking && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2 rounded-panel border border-primary/30 bg-primary/8 px-4 py-3 text-xs font-semibold text-foreground"
+        >
+          <Loader2 size={14} className="shrink-0 animate-spin text-primary" />
+          Checking your payout setup with Bachs…
+        </div>
+      )}
+
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <PayoutSetupCard account={account} onSaved={updateAccount} />
 
@@ -173,7 +250,7 @@ export default function StudioPayouts() {
             <div>
               <h3 className="font-display text-sm font-bold tracking-[-0.02em]">Withdraw earnings</h3>
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                Money arrives in your bank after Paystack approves the transfer.
+                Money arrives in your bank after Bachs approves the transfer.
               </p>
             </div>
           </div>
@@ -182,7 +259,7 @@ export default function StudioPayouts() {
             <Field
               label="Amount (₦)"
               htmlFor="withdraw-amount"
-              hint={`Minimum ${formatPrice(minimum, 'NGN')} · available ${formatPrice(naira.availableCents, 'NGN')}`}
+              hint={`Minimum ${formatPrice(minimum, 'NGN')} · available ${formatPrice(naira.availableCents, 'NGN')}${payoutFeeCents > 0 ? ` · up to ${formatPrice(withdrawableCents, 'NGN')} after fee` : ''}`}
             >
               <div className="relative">
                 <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-semibold text-muted-foreground">₦</span>
@@ -193,21 +270,36 @@ export default function StudioPayouts() {
                   onChange={event => setAmount(event.target.value.replace(/[^\d.]/g, ''))}
                   placeholder="0"
                   className="pl-7"
-                  disabled={paused || !ready || withdrawing}
+                  disabled={paused || !ready || connectChecking || withdrawing}
                 />
               </div>
             </Field>
             <div className="mt-2 flex items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => setAmount(String(naira.availableCents / 100))}
-                disabled={naira.availableCents <= 0}
+                onClick={() => setAmount(withdrawableCents > 0 ? String(withdrawableCents / 100) : '')}
+                disabled={withdrawableCents <= 0 || paused || !ready || withdrawing}
                 className="text-[11px] font-bold text-primary hover:underline disabled:opacity-50"
               >
                 Use full balance
               </button>
-              <span className="text-[10px] text-faint">NGN · Paystack</span>
+              <span className="text-[10px] text-faint">NGN · {providerLabel}</span>
             </div>
+
+            {payoutFeeCents > 0 && (
+              <dl className="mt-3 space-y-1 rounded-control border border-border bg-muted/40 px-3 py-2.5 text-[11px]">
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-muted-foreground">Bachs payout fee</dt>
+                  <dd className="font-semibold tabular-nums">{formatPrice(payoutFeeCents, 'NGN')}</dd>
+                </div>
+                {amountCents > 0 && (
+                  <div className="flex items-center justify-between gap-3">
+                    <dt className="text-muted-foreground">Total taken from balance</dt>
+                    <dd className="font-semibold tabular-nums">{formatPrice(totalDebitCents, 'NGN')}</dd>
+                  </div>
+                )}
+              </dl>
+            )}
           </div>
 
           {error && (
@@ -229,6 +321,9 @@ export default function StudioPayouts() {
 
           <p className="mt-3 flex items-start gap-1.5 text-[10px] leading-relaxed text-faint">
             <ShieldCheck size={12} className="mt-0.5 shrink-0" />
+            {payoutFeeCents > 0
+              ? `A ${formatPrice(payoutFeeCents, 'NGN')} Bachs payout fee is deducted from your balance in addition to the amount you withdraw. `
+              : ''}
             Each sale is held for {balance?.holdDays ?? 7} days so refunds can be covered. Transfers are
             usually instant but can take a few minutes.
           </p>
@@ -257,7 +352,14 @@ export default function StudioPayouts() {
                   <Wallet size={14} />
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="text-[13px] font-semibold">{formatPrice(payout.amount_cents, payout.currency)}</p>
+                  <p className="text-[13px] font-semibold">
+                    {formatPrice(payout.amount_cents, payout.currency)}
+                    {payout.fee_cents ? (
+                      <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">
+                        · fee {formatPrice(payout.fee_cents, payout.currency)}
+                      </span>
+                    ) : null}
+                  </p>
                   <p className="mt-0.5 text-[11px] text-muted-foreground">
                     {new Date(payout.created_at).toLocaleString()}
                     {payout.failure_reason ? ` · ${payout.failure_reason}` : ''}
@@ -288,7 +390,9 @@ export default function StudioPayouts() {
                     <p className="mt-0.5 text-[11px] text-muted-foreground">
                       {earning.buyerName ? `${earning.buyerName} · ` : ''}
                       {new Date(earning.paidAt ?? earning.created_at).toLocaleDateString()}
-                      {earning.providerTransactionId ? ` · Paystack ${earning.providerTransactionId}` : ''}
+                      {earning.providerTransactionId
+                        ? ` · ${providerName(earning.provider) || 'Payment'} ${earning.providerTransactionId}`
+                        : ''}
                     </p>
                   </div>
                   <div className="shrink-0 text-right">
@@ -305,7 +409,7 @@ export default function StudioPayouts() {
       {!ready && (
         <p className="flex items-center gap-2 rounded-control border border-border bg-surface px-4 py-3 text-[11px] text-muted-foreground">
           <Loader2 size={13} className={cn('shrink-0', balanceQuery.isFetching && 'animate-spin')} />
-          Payouts need a verified Nigerian bank account. You can keep selling while you set it up.
+          Payouts need a Nigerian bank account verified by Bachs. You can keep selling while you set it up.
         </p>
       )}
     </div>

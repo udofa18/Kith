@@ -11,7 +11,7 @@ export default function BillingSection(_props: SectionProps) {
     <div className="space-y-5">
       <SettingsSection
         title="Purchases"
-        description="Marketplace purchases are one-time payments handled by Paystack. Tickets, boosts and files appear in your library."
+        description="Marketplace purchases are one-time payments handled by Bachs. Tickets, boosts and files appear in your library."
         action={
           <Button variant="secondary" size="sm" leftIcon={<Receipt size={13} />} onClick={() => navigate('/library')}>
             Library
@@ -20,7 +20,7 @@ export default function BillingSection(_props: SectionProps) {
       >
         <SettingRow
           title="Payment methods"
-          description="Card details are handled by Paystack. Kith never sees or stores your full card number."
+          description="Card details are handled securely by Bachs. Kith never sees or stores your full card number."
         >
           <Button variant="ghost" size="sm" rightIcon={<ExternalLink size={12} />} onClick={() => navigate('/library')}>
             Manage

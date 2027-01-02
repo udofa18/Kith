@@ -15,6 +15,8 @@ export interface FeedImageProps {
   /** Above-the-fold images should load eagerly; everything else is lazy. */
   priority?: boolean;
   onClick?: () => void;
+  /** Called on every successful load with the image's natural width/height ratio. */
+  onRatio?: (ratio: number) => void;
   /** Called only after every candidate (variants and the original) has failed. */
   onError?: () => void;
 }
@@ -39,6 +41,7 @@ export default function FeedImage({
   className = '',
   priority = false,
   onClick,
+  onRatio,
   onError,
 }: FeedImageProps) {
   const sources = useMemo<FeedImageSources>(
@@ -77,7 +80,11 @@ export default function FeedImage({
       decoding="async"
       referrerPolicy="no-referrer"
       onClick={onClick}
-      onLoad={() => setLoaded(true)}
+      onLoad={(event) => {
+        setLoaded(true);
+        const { naturalWidth, naturalHeight } = event.currentTarget;
+        if (naturalWidth > 0 && naturalHeight > 0) onRatio?.(naturalWidth / naturalHeight);
+      }}
       onError={() => {
         // Walk through the variant chain, then the original, before giving up.
         const index = fallback ? sources.fallbacks.indexOf(fallback) : -1;

@@ -6,7 +6,13 @@
  * pricing and payment still live in the payment engine; this module only carries the request.
  */
 import { auth } from '../firebase';
-import type { CheckoutCurrency, CheckoutProvider, ComingSoonProvider, PaymentProviderId } from './payments';
+import type {
+  CheckoutCurrency,
+  CheckoutProvider,
+  CheckoutResult,
+  ComingSoonProvider,
+  PaymentProviderId,
+} from './payments';
 
 export type LovePageType = 'item' | 'goal' | 'celebration' | 'occasion' | 'open';
 export type LovePageStatus = 'draft' | 'active' | 'archived';
@@ -184,7 +190,7 @@ export function getLoveCheckoutOptions(
 
 export async function startLoveContribution(
   input: LoveContributionInput,
-): Promise<{ authorizationUrl?: string; orderId: string; amountMinor: number; provider?: PaymentProviderId }> {
+): Promise<CheckoutResult> {
   return request('/api/payments/checkout', {
     method: 'POST',
     body: {

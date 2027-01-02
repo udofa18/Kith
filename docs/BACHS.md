@@ -1,9 +1,18 @@
-# Bachs payment replacement — structure (proposal)
+# Bachs payment replacement — structure and implementation notes
 
-Status: **design only, no code yet.**
+Status: **v1 implemented on `feat/bachs-payment-replacement` (pending migration + sandbox verification).**
 Branch: `feat/bachs-payment-replacement`
 Sources: <https://docs.bachs.io> (llms.txt index, concepts, Connect, checkout, Elements, webhooks, fees, balances, subscriptions, virtual accounts, portal, idempotency).
 Requirements update: server key is **`BACHS_API_KEY`** in env; Kith wants a **custom embedded checkout** (Bachs Elements) — see D5 and §5.
+
+> **Implementation notes (v1).** One-time checkout, webhooks, connected accounts/payout onboarding,
+> payouts, refunds and the payout/checkout UI are implemented; §6 lists the files and the schema
+> migration (`supabase/migrations/20261231000000_bachs_payments.sql`, **not yet applied**).
+> Not built in v1: composable Elements (Phase 2), disputes tooling, reconciliation job, admin
+> webhook/refund queues, subscription move (stays on Paystack per D6). The migration must be
+> applied before Bachs checkout/payouts work in an environment; some reads have deployment-order
+> fallbacks, but `bachs_checkout_sessions`, `payouts_status_reason`, `fee_cents`,
+> `provider_charge_id`, `processing_fee_minor` and the new RPC arities require it.
 
 This document maps Kith's existing payment model (see `docs/PAYSTACK.md`) onto Bachs. It covers
 **users, user wallets, money flow, platform fees and payment UI**, plus the gaps in Bachs that Kith
@@ -18,7 +27,7 @@ has to design around.
 | D1 | Bachs Connect setup | **Marketplace**: Kith takes the customer's payment, pays sellers their share; platform is responsible for losses | Closest to today's Paystack model. Sellers only add a bank account on one Bachs page. |
 | D2 | How the seller share moves | **Destination charge** at checkout (`transfer_data` or `platform_fee`) | Money lands in the seller's connected account when the payment settles; one sale = one split, no second transfer to lose track of. |
 | D3 | Who pays Bachs processing fee | **Kith** (default for destination charges), reviewed per currency | On a destination charge Bachs takes its fee from the platform balance, out of Kith's commission. |
-| D4 | Who pays the ₦50 payout fee | **TBD** — creator (default) or Kith (`responsibilities.fees.collector = platform`, fixed at account creation) | Cannot be changed after a connected account is created. Decide before opening accounts. |
+| D4 | Who pays the ₦50 payout fee | **Resolved: creator bears it** — omit `responsibilities.fees.collector` (Bachs default `fees.collector = bachs`). Fixed at account creation, so accounts opened before this decision would need to stay on Kith if they were created with `platform`. | Ledger reserves `amount + fee` (`request_creator_payout(..., p_fee_cents)`), `creator_payouts.amount_cents` stays what the creator receives, `fee_cents` records the fee, failed-payout reversal restores both. Studio shows the fee and caps withdrawal at `available − fee`. |
 | D5 | Checkout UI for v1 | **Custom embedded checkout with Bachs Elements** on a Kith-owned checkout page (`ui_mode: "embedded"`, `client_secret`, `/v1/bachs.js`) — Kith wants its own checkout UI, Bachs isolates card/PIN/OTP/3DS inputs | Required product direction. Hosted checkout (`checkout_url`) stays only as the fallback for subscriptions / unsupported surfaces, because Elements is one-time payments only. |
 | D6 | Subscriptions | **Do not cut over monthly NGN memberships yet** | Bachs subscriptions bill **USD cards only** today. NGN monthly memberships stay on Paystack until Bachs supports NGN recurring (or Kith reprices in USD, which must be a product decision, never a silent conversion). |
 | D7 | Money format at the boundary | Kith keeps integer minor units internally; the Bachs adapter converts to/from **decimal strings** | Bachs money is always a decimal string + ISO 4217 currency, never minor units. No floats anywhere. |
@@ -87,7 +96,7 @@ One connected account per creator who can sell or receive payouts. Created throu
 | `capabilities` | `{ "payouts": { "requested": true } }` | Marketplace seller only receives from Kith and pays out — owes no extra details. `platform_transfers` comes with it. |
 | `responsibilities.losses.collector` | `"platform"` | Required for payout-only accounts; Kith answers for negative balances. |
 | `dashboard` | `"none"` | Creator sees earnings in Kith Studio, not in a Bachs dashboard. |
-| `responsibilities.fees.collector` | omit (creator pays own ₦50 payout fee) **or** `"platform"` (Kith pays) | D4 — fixed for the life of the account. |
+| `responsibilities.fees.collector` | **omit** — creator pays own ₦50 payout fee (D4 resolved) | Fixed for the life of the account; `platform` would be irreversible. |
 
 - `entity_type: company` sellers may owe more details/requirements; track `requirements` and
   `capabilities.payouts.status` from `account.updated` / `capability.updated` webhooks.
@@ -123,8 +132,15 @@ billing_customers         -- optional buyer → Bachs customer
   user_id, bachs_customer_id (cust_…), email, livemode
 ```
 
-Existing `creator_accounts` keeps display data and can be superseded by / merged with
-`payment_accounts` when code work starts.
+**As implemented (v1):** Kith reuses `creator_accounts` instead of adding parallel
+`payment_accounts`/`wallet_*` tables. It already holds the per-user bank display fields; the
+migration adds Bachs columns (`provider_account_id`, `payout_destination_id`, `payouts_status`,
+`payouts_status_reason`, `requirements_outstanding`, etc.). Starting Bachs onboarding upserts the
+row with `provider = 'bachs'` (a legacy Paystack row transitions to Bachs on that upsert).
+Checkout attempts live in a new `bachs_checkout_sessions` table (one row per order attempt, store
+`checkout_id`, `client_secret`, `reference`, `status`, `expires_at`). Configured destinations are
+read back via `GET /v1/payouts/destinations` with `X-Account-Id` and only the bank name / account
+name / last 4 are stored.
 
 ---
 
@@ -305,9 +321,11 @@ to an ops queue.
    - `POST /v1/payouts` with `X-Account-Id: acct_seller`, `amount` (what arrives), `destination`
      (saved destination id; optional, default is used otherwise), `reference` = Kith payout id,
      `Idempotency-Key: withdrawal-<payoutId>`.
-   - Manual payout: the fee is **added on top** (`total_debited` = amount + fee). With the default
-     `fees.collector = bachs` the creator's balance must cover `amount + ₦50`; with `platform` Kith's
-     balance pays the ₦50. Decide D4 and make the UI state it before confirming.
+   - Manual payout: the fee is **added on top** (`total_debited` = amount + fee). D4 is resolved:
+     the creator bears it (default `fees.collector = bachs`), so Kith's ledger reserves `amount +
+     fee` in `request_creator_payout(p_amount_cents, p_currency, p_fee_cents)` before calling
+     Bachs, and the UI shows the fee and caps the withdrawal at `available − fee`. The creator's
+     connected-account balance must cover `amount + ₦50`.
    - `payout.paid` → ledger `payout_settled`. `payout.failed` → money and fee return to balance;
      ledger `payout_released` (available again). A payout that fails at the destination can sit in
      `pending` for review; there is no cancel.
@@ -491,11 +509,15 @@ There are **three separate fees** in the new model. Keep them separate in code, 
 - **NGN bank payout: ₦50** per payout (Bachs; Kith currently has no withdrawal fee).
   - Manual payout created by Kith: fee is added on top of `amount` → `total_debited = amount + ₦50`.
   - Scheduled payout: fee comes out of what is sent (₦9,000 available → ₦8,950 arrives).
-  - Who pays: the connected account by default (`fees.collector = bachs`); if Kith chose
-    `fees.collector = platform` when the account was opened, Kith's balance pays the ₦50 and the
-    creator receives the full requested amount. **Fixed at account creation (D4).**
-  - If Kith's balance cannot cover a platform-paid fee: `PLATFORM_FEE_UNFUNDED`; a failed payout
-    returns the fee.
+  - Who pays: **the connected account** — D4 resolved as creator-bears-fee; accounts are created
+    with `fees.collector` omitted (Bachs default `bachs`). The choice is fixed at account creation,
+    so do not open live connected accounts with `platform`.
+  - If a platform-paid fee were ever configured and Kith's balance could not cover it:
+    `PLATFORM_FEE_UNFUNDED`; a failed payout returns the fee.
+  - Implemented estimate for UI/cap purposes: `bachsPayoutFeeCents` = ₦50 (5,000 minor) for NGN;
+    USD 1% of the amount with a $1.00 minimum and $15.00 maximum. The ledger reserves this estimate
+    with the payout and reverses it on failure; Studio's withdrawal max is `available − fee` and
+    history shows `fee_cents`.
 - USD payouts: 1% of what leaves the balance, min $1.00, max $15.00 to a bank.
 - Minimum payout: ₦100 (NGN) / $1.20 (USD) before fee. Kith's ₦1,000 minimum remains the product
   rule.
@@ -549,17 +571,25 @@ plan.
    - stores `checkout_id`, `client_secret`, `reference` against the attempt and returns only
      `checkoutId`, `clientSecret`, `checkoutOrigin`, `expiresAt` to the browser. The API key never
      reaches the browser.
-4. The page loads the Elements script from `checkoutOrigin`, calls
-   `window.Bachs().initCheckout({ clientSecret, appearance, fonts })` (or the drop-in Payment
-   Element; see §5.3), and mounts the Bachs boxes into Kith's form.
-5. Buyer picks a method and clicks Pay → `checkout.confirm()`. The page reacts to `change` /
-   `succeeded` / `failed` / `error` events, shows inline errors, keeps the button enabled while
-   `requires_action` needs a PIN/OTP/address, and renders bank-transfer / OPay / crypto instructions
-   when it owns those screens.
+4. **Implemented v1:** the page loads `/v1/bachs.js` from `checkoutOrigin` as a plain `<script>`,
+   calls `bachs.elements({ clientSecret, appearance, fonts })` →
+   `elements.create("payment", …)` → `elements.mount(container)` and confirms with
+   `bachs.confirmPayment({ elements })` (the drop-in **Payment Element**; see §5.3). `clientSecret`
+   is fetched from the owner-authorized GET route, never embedded in the page URL.
+5. Buyer picks a method and clicks Pay → `bachs.confirmPayment({ elements })`. `confirmPayment`
+   redirects to `success_url` for redirect-based methods (OPay / some 3DS cards) or resolves in
+   place; the page reacts to `change` / `succeeded` / `failed` / `error` events, shows inline errors,
+   and handles processing states.
 6. **Never fulfil from `confirm()`, `succeeded`, or `redirect_status`.** The page shows
    "Confirming your payment…" and polls the **Kith order** (updated by the webhook). Success, receipt
-   and entitlement only after the order is `paid`. The same webhook/reconciliation rules as §3.2
-   step 5 apply unchanged.
+   and entitlement only after the order is `paid`. On expiry or failure the page offers **Try
+   again**, which calls `POST /api/payments/checkout-session` (`restartBachsCheckout`): it reuses an
+   open, unexpired session, otherwise starts a new attempt suffix (`<orderId>-<attempt+1>`, unique
+   per org forever) on the same order; 409 if the order is already completed. The same
+   webhook/reconciliation rules as §3.2 step 5 apply unchanged.
+7. Orders removed from the primary flow redirect with `checkoutUrlFor` to the Kith-owned
+   `/checkout/:orderId` route (existing `/checkout/...` page chrome is suppressed on that route); no
+   hosted redirect/overlay is used for the one-time path.
 
 ### 5.3 Two ways to use Elements on Kith's page
 
@@ -589,12 +619,23 @@ Rules that apply to both:
 - Never load the old overlay script (`/bachs.js`) on the same page as `/v1/bachs.js`; both define
   `window.Bachs` and overwrite each other.
 - Sandbox: `https://sandbox-checkout.bachs.io/v1/bachs.js`; live: `https://checkout.bachs.io/v1/bachs.js`.
-  The server picks the origin from the key mode (`BACHS_API_KEY` prefix / `BACHS_API_BASE`) and
-  returns it as `checkoutOrigin`; add that host to **both** `script-src` and `frame-src` in CSP.
+  The server picks the origin from the key mode (`BACHS_API_KEY` prefix / `BACHS_API_BASE`, with
+  `BACHS_CHECKOUT_ORIGIN` override) and returns it as `checkoutOrigin` on every checkout/session
+  response; the frontend never hardcodes a Bachs host. **CSP requirement:** the chosen checkout
+  host must be allowed in **both** `script-src` and `frame-src` (e.g.
+  `script-src 'self' https://sandbox-checkout.bachs.io https://checkout.bachs.io; frame-src 'self' https://sandbox-checkout.bachs.io https://checkout.bachs.io`).
+  This repo currently ships no site-wide CSP (`index.html`/`vercel.json`), so configure it in the
+  deployment edge/config before enforcing a policy; do not add a broad meta CSP that breaks the
+  existing app. If `BACHS_CHECKOUT_ORIGIN` is overridden, allow that host instead.
 - No publishable key. `client_secret` is the only browser credential: scoped to this one session and
   valid until `expires_at`; treat it as sensitive (do not log it in analytics, do not put it in
-  shareable URLs). Kith's server must return it only to the buyer who owns the order (signed-in
-  user) or via a short-lived unguessable order token for guest checkout.
+  shareable URLs). Kith's server returns it only via the owner-authorized checkout-session route
+  (signed-in buyer or guest via the short-lived order token; the guest Send Love token is appended
+  to `success_url` as `?token=<loveToken>` and mirrored in `sessionStorage` under
+  `kith-checkout-token:<orderId>`).
+- `success_url` is still **required** for embedded sessions because OPay/3DS redirect back to it.
+  Bachs refuses localhost even in sandbox, so local checkout testing needs a tunnel or public
+  `APP_URL`; `createCheckout` returns 503 with a clear message if `APP_URL` is localhost.
 
 **Session snapshot and events**
 
@@ -698,20 +739,23 @@ Rules that apply to both:
   stored `client_secret`, and calls `window.Bachs().retrieveCheckout(clientSecret)` (or re-runs
   `initCheckout({ clientSecret })`). `redirect_status` is a display hint only; `"processing"` can
   also mean the buyer came back without finishing.
-- **Resume after reload / leaving mid-payment**: `initCheckout` with the **same** `client_secret` and
-  read `checkout.status` first:
-  - `succeeded` → show the thank-you/pending screen;
-  - `requires_action` / `processing` → show the running state, mount a `verification` box, do **not**
-    call `updateCurrency`/`updatePaymentMethod`; instructions arrive with the next `change` event;
-  - anything else → normal method form.
+- **Resume after reload / leaving mid-payment**: `GET /api/payments/checkout-session?orderId=…`
+  returns the stored `clientSecret`, `checkoutId`, `checkoutOrigin`, `expiresAt` and normalized
+  status; the page mounts the Payment Element again with the same `clientSecret` (or shows the
+  paid/expired/failed state). `POST /api/payments/checkout-session` restarts a new attempt when the
+  old one has expired or failed.
 - **Expiry**: sessions last 60 minutes by default (`expires_in_minutes` accepts 1–1440). After
-  `expiresAt` the session takes no new payments: create a new session
-  (new `reference` attempt suffix) for the same order. A bank transfer sent just before expiry may
-  still arrive — wait for the webhook before telling the buyer it did not pay.
-- **Return page never fulfils.** It only renders.
-- Legacy `?order=<id>&provider=paystack` returns keep working during the drain; Bachs returns use
-  `?checkout_id=chk_…`. Resolve orders via the stored `checkout_id` → order mapping, never from a
-  bare order id.
+  `expiresAt` the session takes no new payments: **Try again** creates a new session (new
+  `reference` attempt suffix) for the same order. A bank transfer sent just before expiry may still
+  arrive — the normalized session status maps expired/cancelled to `pending` (not terminal) so the
+  webhook can still fulfil.
+- **Return page never fulfils.** The `/checkout/:orderId` page only renders and polls the Kith
+  order.
+- Legacy `?order=<id>&provider=paystack` returns keep working during the drain. For Bachs, the
+  `success_url` is `${APP_URL}/checkout/<orderId>` (plus `?token=` for guest Love); the page loads
+  the order by id and resolves `checkout_id` server-side from the attempt row — browser query
+  params/`redirect_status` are never trusted. Guest access relies on the token, signed-in access on
+  the auth header.
 
 | Bachs / Kith state | What the UI shows |
 | - | - |
@@ -729,20 +773,41 @@ Rules that apply to both:
 | Refund `processing` → `paid`/`failed` | Buyer: "Refund on its way" → "Refunded"; failure returns to available |
 | Payout `pending`/`processing` → `paid`/`failed` | Creator: "Withdrawal requested" → "Paid"; failed → amount back in wallet |
 
-### 5.6 Creator Studio payout UI (replacing Paystack bank resolve)
+### 5.6 Creator Studio payout UI (replacing Paystack bank resolve) — implemented
+
+`PayoutSetupCard` (reused on Studio overview and `/studio/payouts`) no longer collects a raw
+account number; it runs Bachs hosted onboarding via `startConnectOnboarding('NG')` and redirects
+the browser to the returned `payout_destination` link.
 
 States:
 
-1. **Not set up** — "Set up payouts". Click → server creates a fresh `payout_destination` link and
-   redirects immediately.
-2. **Pending approval** — link opened; wait for `payout_destination.approved`. Returning to
-   `return_url` does not mean success; show "checking…".
-3. **Ready** — bank destination saved (show bank name / last 4). Balances: available, on-hold (Kith
-   hold), pending settlement, lifetime.
-4. **Withdraw** — amount input with min ₦1,000, fee disclosure (D4), confirm → `POST /api/payments/withdraw`
-   → reserved → payout created.
-5. **Restricted/action needed** — `capability.updated` / `account.updated` status is not active:
-   show what is needed and link to a new account link (`update` / `onboarding` type if applicable).
+1. **Not set up** — "Set up payouts" → server creates/ensures the connected account and a fresh
+   `payout_destination` link (`refresh_url` = `/studio/payouts?connect=refresh`, `return_url` =
+   `/studio/payouts?connect=return`) and redirects immediately. Legacy non-Bachs `creator_accounts`
+   rows transition to Bachs on this upsert.
+2. **Pending approval** — Bachs account exists but `payouts` capability is not active yet (or
+   status is empty/`pending`/`unrequested`): "Finish payout setup", "Resume payout setup" and
+   **Check status** (`getConnectStatus()`). Returning via `?connect=return|refresh` shows
+   "Checking your payout setup with Bachs…", calls `getConnectStatus()`, invalidates
+   `['creator-balance']`, toasts the result and strips the query param; returning does not by itself
+   mean success.
+3. **Ready** — `account.ready` true: shows account name, bank name and last 4, "Change payout
+   account" / "Switch to Bachs payouts", and "Bank details are verified by Bachs". Balances:
+   available, on-hold (Kith hold), pending settlement, lifetime.
+4. **Withdraw** — amount input with min ₦1,000, fee disclosure (`balance.payoutFeeCents`, only
+   charged/disclosed when `account.provider === 'bachs'`; legacy Paystack accounts show fee 0).
+   Max = `available − fee`; "Use full balance" sets `withdrawableCents / 100`; shows payout fee and
+   total debit; provider label is `NGN · Bachs` (or the account's provider). Confirm →
+   `POST /api/payments/withdraw` → ledger reserves amount + fee → manual `POST /v1/payouts` with
+   `X-Account-Id`. History shows `fee_cents`; earnings rows label the provider from
+   `earning.provider`; Paystack copy removed.
+5. **Restricted/action needed** — `payoutsStatus` is `restricted`/`rejected`/`unsupported`: shows
+   the Bachs reason (`payoutsStatusReason`, stored from `account.updated` / `capability.updated` /
+   payout-destination status webhooks) and an "Update bank details" button that opens a fresh
+   account link.
+6. Only the account name, bank name/code and last 4 digits are stored/displayed; raw bank details
+   stay inside Bachs. Payouts remain behind the 7-day Kith ledger hold (application-level gate on
+   manual payouts) and `PAYOUTS_COMING_SOON`.
 
 The Studio Billing tab keeps listing membership payments; when a subscription moves to Bachs it
 shows `sub_…`/`inv_…` references and a "Manage billing" button that opens the hosted portal
@@ -759,9 +824,24 @@ plan change, invoice history.
 
 ---
 
-## 6. Code/module structure (for when implementation starts — not started)
+## 6. Code/module structure (v1 implemented)
 
-No code is changed on this branch. Suggested shape, mirroring existing conventions:
+Implemented on `feat/bachs-payment-replacement` (uncommitted when this note was written):
+
+| Area | Files |
+| - | - |
+| Bachs client | `api/_lib/bachs.ts` — config from `BACHS_API_KEY` (sandbox/live origins, no `BACHS_MODE`), minor-unit ↔ decimal-string conversion (no floats), typed checkout/account/account-link/payout/transfer/refund APIs, V2 + legacy webhook signature verification |
+| Provider adapter | `api/_lib/paymentProviders.ts` — `bachs` provider, `checkoutOrigin` per key mode, `providersForCurrency` prefers Bachs only when enabled for the currency and otherwise falls back to other active providers; `bachsResultFromSession` normalization |
+| Engine | `api/_lib/payments.ts` — embedded checkout (`createCheckout`, `getBachsCheckoutSession`, `restartBachsCheckout`), webhook handler (`handleBachsWebhook`; verify raw body, dedupe `bachs:<event id>`, re-fetch session from Bachs before fulfilment, 5xx on processing error), connected accounts (`ensureBachsSellerAccount`, `startConnectOnboarding`, `getConnectStatus`), payouts (`requestWithdrawal`, `bachsPayoutFeeCents`), refunds (`createRefund` supports Paystack + Bachs), `getCreatorBalance` (fee + status reason). `isPaystackOnlyKind` keeps monthly memberships/platform subscriptions on Paystack. |
+| API routes | `api/_lib/apiApp.ts` — raw-body `POST /api/payments/bachs-webhook`, `GET/POST /api/payments/checkout-session` (owner/guest-token authorized) |
+| Schema | `supabase/migrations/20261231000000_bachs_payments.sql` — **unapplied**: `bachs_checkout_sessions`, `payment_events` Bachs columns, `orders.provider_charge_id`/`processing_fee_minor`, `creator_accounts` Bachs columns + `payouts_status_reason`, `creator_payouts.fee_cents`/`provider_payout_id`, 4-arg `request_creator_payout(p_amount_cents, p_currency, p_fee_cents)`, 8-arg `request_creator_refund` |
+| Frontend checkout | `src/features/checkout/BachsCheckout.tsx` (route `/checkout/:orderId` in `src/App.tsx`), `useBachsCheckout.ts`, `bachsElements.ts` (plain-script loader, `window.Bachs` types), `bachsAppearance.ts`; redirect callers use `checkoutUrlFor` from `src/lib/payments.ts` |
+| Payout UI | `src/features/studio/PayoutSetupCard.tsx` (Bachs hosted onboarding + statuses), `src/pages/studio/StudioPayouts.tsx` (fee-aware withdrawal, `?connect=return|refresh` refresh, provider labels, history fee), `src/lib/payments.ts` (`PaymentProviderId` includes `bachs`, session APIs, `payoutFeeCents`, `payoutsStatusReason`, `fee_cents`) |
+| Copy | User-facing Paystack copy replaced with Bachs/generic provider wording in marketplace/refund/settings/love/community/studio UI; recurring-billing Paystack copy stays (D6) |
+| Tests | `tests/bachs.test.ts` (config, money, payloads incl. `platform_fee` vs `transfer_data.amount`, no `X-Account-Id` on checkout, payouts/refunds/transfers, webhook signatures), `tests/paymentProviders.test.ts` (resolution/fallback/session normalization), `tests/paymentsEngine.test.ts` (embedded destination checkout, localhost refusal, signed V2 webhook fulfilment + replay dedupe, unpaid-session non-fulfilment, bad signature) |
+
+Design-time suggested shape (kept for reference; v1 keeps the Bachs client in one module rather
+than `api/_lib/bachs/*`):
 
 ```
 api/_lib/
@@ -782,8 +862,8 @@ api/payments/
   checkout.ts / checkout-options.ts / order.ts / balance.ts / payout-account.ts / withdraw.ts / banks.ts
 ```
 
-Environment (replacing the `PAYSTACK_*` block in `.env.example`; add these when implementation
-starts):
+Environment (added to `.env.example`; `PAYSTACK_*` stays for recurring memberships, fallback and
+in-flight orders):
 
 | Variable | Required | Meaning |
 | - | - | - |
@@ -803,28 +883,33 @@ starts):
 - There is no separate `BACHS_MODE` variable: the environment follows `BACHS_API_KEY`'s prefix
   (`sk_sandbox_` / `sk_live_`) and `BACHS_API_BASE`.
 
-Frontend structure (new):
+Frontend structure (implemented v1):
 
 ```
 src/features/checkout/
-  BachsCheckout.tsx        # Kith-owned checkout page/panel: summary, email, method UI, pay button, states
-  useBachsCheckout.ts      # loads /v1/bachs.js for checkoutOrigin, initCheckout/confirm/events/cancel state machine
+  BachsCheckout.tsx        # Kith-owned checkout page: summary, loading/paid/expired/failed/active states, auto-redirect, Try again
+  useBachsCheckout.ts      # loads /v1/bachs.js for checkoutOrigin; elements/create("payment")/mount/confirmPayment; polls Kith order; restart
+  bachsElements.ts         # window.Bachs types + plain-script loader (no type="module")
   bachsAppearance.ts       # Kith design tokens -> Elements appearance (theme, variables, rules, fonts)
-  BankTransferPanel.tsx    # composable path only: renders instructions, "I have sent the money", "another bank"
 ```
 
-Database additions (names illustrative, follow existing migration style):
+Composable Elements (custom method chooser, card/split fields, verification box,
+`BankTransferPanel`) is Phase 2 and not built.
 
-- `orders`: add `provider = 'bachs'`, `provider_checkout_id`, `provider_charge_id`,
-  `provider_reference`, `processing_fee_minor`, `settled_at`.
-- `payment_events`: already provider-generic; key `bachs:<event id>`, store `account_id` for
-  connect events.
-- `payment_accounts`, `wallet_accounts`, `wallet_entries`, `wallet_balances` (§1.5, §2.4).
-- `platform_fee_records` (`pf_…`, charge_id, amount, refunded), `transfers` (`tr_…`,
-  `source_charge_id`, `kind`), `payouts` (existing withdrawal rows + `bachs_payout_id`,
-  `destination_id`, `total_debited`), `refunds` (`rfnd_…`), `disputes` (`dp_…`, deadline, status).
-- `community_subscriptions`: add `bachs_subscription_id`, `bachs_customer_id`,
-  `bachs_product_id`, `current_period_end`, `cancel_at_period_end` (only when subscriptions move).
+Database migration actually shipped (`supabase/migrations/20261231000000_bachs_payments.sql`):
+
+- `bachs_checkout_sessions` — one row per checkout attempt (`order_id`, `attempt`, `reference`,
+  `checkout_id`, `client_secret`, `status`, `currency`, `amount_minor`, `expires_at`, timestamps).
+- `orders`: `provider = 'bachs'`, `provider_checkout_id`, `provider_charge_id`,
+  `provider_reference` (reference = `<orderId>-<attempt>`), `processing_fee_minor`.
+- `payment_events`: provider-generic audit rows keyed `bachs:<event id>`.
+- `creator_accounts`: Bachs columns (`provider_account_id`, `payout_destination_id`,
+  `payouts_status`, `payouts_status_reason`, `requirements_outstanding`, …). The separate
+  `payment_accounts`/`wallet_*` tables from the design are not created in v1.
+- `creator_payouts`: `fee_cents`, `provider_payout_id`; `request_creator_payout` gains `p_fee_cents`
+  (reserves `amount + fee`, failed payout restores both); `request_creator_refund` 8-arg variant.
+- Not yet in schema: `platform_fee_records`, `transfers`, `payouts.destination_id/total_debited`,
+  `refunds`/`disputes` Bachs tables, subscription Bachs columns (Phase 2/3).
 
 `paystack-webhook` and verification stay live while `provider = 'paystack'` orders drain; both
 providers share `fulfilOrder` and the ledger.
@@ -838,7 +923,7 @@ providers share `fulfilOrder` and the ledger.
 | 1 | Subscription checkout + `transfer_data`/`platform_fee` is undocumented | Creator split on monthly memberships may not be automatic | Sandbox test; if unsupported, platform collects subscription invoices and pays creators via `POST /v1/transfers` after settlement |
 | 2 | NGN recurring subscriptions unsupported (USD cards only) | Monthly naira community memberships cannot move to Bachs | Keep Paystack for those, or explicit USD repricing decision (D6) |
 | 3 | USD card cost (5% + $0.40 + 1.5% + $0.03) vs 10% fee | Loss on small USD sales | Pricing floor, NGN pricing, or customer-pays-fee setting |
-| 4 | `fees.collector = platform` is irreversible per account | ₦50 payout fee bearer cannot be changed later | Decide D4 before creating any live connected account |
+| 4 | `fees.collector = platform` is irreversible per account | ₦50 payout fee bearer cannot be changed later | **Resolved (D4): creator bears it** — omit `fees.collector`; never open live accounts with `platform` |
 | 5 | Refund/dispute comes out of platform balance; refund fails if balance is short | Treasury/negative platform balance risk | Keep a buffer; don't sweep platform balance; alert on low balance |
 | 6 | OPay and virtual-account deposits are not refundable via API | Buyer-protection/support policy | Either keep OPay off in v1 or document the policy |
 | 7 | `success_url` cannot be localhost (even sandbox) and is still required for embedded sessions (OPay / some 3DS cards redirect to it) | Local dev returns and the hosted fallback break | Use a public tunnel even for embedded checkout testing; there is no localhost exception |
@@ -861,7 +946,12 @@ providers share `fulfilOrder` and the ledger.
    payout-destination link flow, refund flow, payout fee behavior; and an embedded Elements spike:
    `ui_mode: "embedded"` session, drop-in Payment Element with NGN card + bank transfer + OPay and
    USD card, `success_url` through the tunnel for OPay/3DS return, CSP for the checkout host.
-2. **Phase 1 — one-time payments on Bachs in sandbox → live, embedded checkout.** Bachs client +
+2. **Phase 1 — one-time payments on Bachs in sandbox → live, embedded checkout.** *(Code written
+   on `feat/bachs-payment-replacement`; migration unapplied and sandbox/live verification still
+   pending. Remaining Phase 1 steps: apply `20261231000000_bachs_payments.sql`, configure
+   `BACHS_API_KEY` / `BACHS_WEBHOOK_SECRET` / tunnel `APP_URL`, subscribe the webhook with
+   `event_source: "all"`, allow the checkout host in CSP `script-src` + `frame-src`, run a sandbox
+   payment + payout + refund, then swap to live keys.)* Bachs client +
    webhook receiver + Kith-owned checkout page with **embedded Bachs Elements** (v1: drop-in Payment
    Element) for `product`, `event_ticket`, `event_boost`, `product_boost`, one-time
    `community_membership`; destination split; creator connected accounts + payout-destination links;

@@ -20,6 +20,7 @@ import {
   resolveRecipient,
   securityAlertDefinition,
   sendAccountDeletionCompletedEmail,
+  sendCommunityAcceptedEmail,
   sendDataExportReadyEmail,
   sendLifecycleEmail,
   sendNotificationEmail,
@@ -411,6 +412,153 @@ export async function handleEmailEvent(body: any, authorization?: string): Promi
   } catch (error) {
     console.error('Event update email failed:', error);
     return { status: 200, body: { ok: true, sent: 0, errors: 1 } };
+  }
+}
+
+interface CommunityFeeInfo {
+  amount: number;
+  currency: 'ngn' | 'xp';
+  interval: 'once' | 'month';
+}
+
+/** Mirrors `feeOf` in src/lib/communityPricing.ts for server-side email copy. */
+function communityFeeForEmail(community: Record<string, any>): CommunityFeeInfo | null {
+  const raw = community?.fee;
+  if (raw && Number(raw.amount) > 0) {
+    const currency: CommunityFeeInfo['currency'] =
+      raw.currency === 'ngn' || raw.currency === 'usd' ? 'ngn' : 'xp';
+    return {
+      amount: Number(raw.amount),
+      currency,
+      interval: currency === 'ngn' && raw.interval === 'month' ? 'month' : 'once',
+    };
+  }
+  if (community?.isPaid && Number(community?.price) > 0) {
+    return { amount: Number(community.price), currency: 'xp', interval: 'once' };
+  }
+  return null;
+}
+
+function formatCommunityFeeForEmail(fee: CommunityFeeInfo | null): string | null {
+  if (!fee) return null;
+  const amount =
+    fee.currency === 'ngn'
+      ? `₦${fee.amount.toLocaleString('en-NG')}`
+      : `${fee.amount.toLocaleString()} XP`;
+  return fee.interval === 'month' ? `${amount}/month` : amount;
+}
+
+/** Stable per join-request cycle (a re-request writes a new `createdAt`). */
+function requestCycleKey(value: unknown): string {
+  if (!value) return 'joined';
+  const candidate = value as any;
+  if (typeof candidate?.toMillis === 'function') {
+    const ms = Number(candidate.toMillis());
+    if (Number.isFinite(ms)) return String(Math.floor(ms));
+  }
+  if (typeof candidate?._seconds === 'number') return String(candidate._seconds);
+  if (typeof candidate?.seconds === 'number') return String(candidate.seconds);
+  if (typeof value === 'string' || typeof value === 'number') {
+    const parsed = new Date(value).getTime();
+    return Number.isFinite(parsed) ? String(parsed) : String(value).slice(0, 80);
+  }
+  return 'joined';
+}
+
+/**
+ * Community moderator/admin-triggered acceptance email for an approved join request. The server
+ * verifies the request is approved, that the caller moderates the community, and chooses the copy:
+ * "you're in" for an active membership, or "approved — pay to finish joining" for a real-money
+ * fee whose membership is granted only after the payment webhook.
+ */
+export async function handleEmailCommunity(body: any, authorization?: string): Promise<RouteResult> {
+  const caller = await callerFromAuthHeader(authorization);
+  if (!caller) return fail(401, 'Sign in required');
+
+  const communityId = cleanString(body?.communityId, 160);
+  const requestIdInput = cleanString(body?.requestId, 160);
+  const applicantInput = cleanString(body?.applicantId ?? body?.userId, 160);
+  const requestId = requestIdInput || applicantInput;
+  if (!communityId || !requestId) return fail(400, 'Community and join request are required');
+
+  const fs = safeFirestore();
+  if (!fs) return fail(500, 'Community lookup is unavailable');
+
+  let community: Record<string, any> | null = null;
+  let request: Record<string, any> | null = null;
+  let memberExists = false;
+  try {
+    const [communitySnap, requestSnap] = await Promise.all([
+      fs.doc(`communities/${communityId}`).get(),
+      fs.doc(`communities/${communityId}/joinRequests/${requestId}`).get(),
+    ]);
+    if (communitySnap?.exists) community = (communitySnap.data() ?? {}) as Record<string, any>;
+    if (requestSnap?.exists) request = (requestSnap.data() ?? {}) as Record<string, any>;
+    if (!community) return fail(404, 'Community not found');
+
+    const isCreator = typeof community.creatorId === 'string' && community.creatorId === caller.uid;
+    if (!isCreator && !(await callerIsAdmin(caller.uid))) {
+      let allowed = false;
+      try {
+        const actorSnap = await fs.doc(`communities/${communityId}/members/${caller.uid}`).get();
+        const actor = actorSnap?.exists ? (actorSnap.data() ?? {}) : null;
+        const role = typeof actor?.role === 'string' ? actor.role : '';
+        const permissions = Array.isArray(actor?.permissions) ? actor.permissions : [];
+        allowed =
+          ['owner', 'admin', 'moderator'].includes(role) ||
+          permissions.includes('moderate_chat') ||
+          permissions.includes('manage_members');
+      } catch {
+        allowed = false;
+      }
+      if (!allowed) return fail(403, 'Only community moderators can send this notice');
+    }
+
+    if (!request) return fail(404, 'Join request not found');
+    const requestUserId = cleanString(request.userId, 160);
+    const applicantId = applicantInput || requestUserId || requestId;
+    if (requestUserId && requestUserId !== applicantId) {
+      return fail(400, 'Join request does not match the applicant');
+    }
+    if (request.status !== 'approved') return fail(409, 'Join request is not approved');
+
+    const memberSnap = await fs.doc(`communities/${communityId}/members/${applicantId}`).get();
+    memberExists = Boolean(memberSnap?.exists);
+    const fee = communityFeeForEmail(community);
+    const paymentRequired =
+      !memberExists && fee?.currency === 'ngn' && applicantId !== community.creatorId;
+    if (!memberExists && !paymentRequired) {
+      return fail(409, 'Membership is not active yet');
+    }
+
+    const mode = paymentRequired ? 'approved_pending_payment' : 'accepted';
+    const communityName =
+      (typeof community.name === 'string' && community.name.trim()) || 'your community';
+    if (!notixConfigured()) {
+      return { status: 200, body: { ok: true, sent: false, skipped: 'not_configured', mode } };
+    }
+
+    const outcome = await sendCommunityAcceptedEmail({
+      communityId,
+      communityName,
+      applicantId,
+      mode,
+      cycleKey: `${requestCycleKey(request.createdAt)}:${requestId}`,
+      feeLabel: paymentRequired ? formatCommunityFeeForEmail(fee) : null,
+    });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        sent: outcome.ok,
+        skipped: outcome.skipped ?? null,
+        emailId: outcome.emailId ?? null,
+        mode,
+      },
+    };
+  } catch (error) {
+    console.error('Community acceptance email failed:', error);
+    return { status: 200, body: { ok: true, sent: false } };
   }
 }
 

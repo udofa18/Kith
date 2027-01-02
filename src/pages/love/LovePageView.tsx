@@ -23,7 +23,7 @@ import Dialog from '../../components/ui/Dialog';
 import { Button, EmptyState, Field, Input, Textarea } from '../../components/ui';
 import { LoadingBot } from '../../components/loading/LoadingBot';
 import { auth } from '../../firebase';
-import { formatPrice, toMinorUnits } from '../../lib/payments';
+import { checkoutUrlFor, formatPrice, toMinorUnits } from '../../lib/payments';
 import {
   fetchLovePage,
   getLoveCheckoutOptions,
@@ -295,11 +295,12 @@ export default function LovePageView() {
         provider: options.providers[0]?.id,
       });
 
-      if (result.authorizationUrl) {
-        window.location.assign(result.authorizationUrl);
+      const destination = checkoutUrlFor(result);
+      if (destination) {
+        window.location.assign(destination);
         return;
       }
-      // No hosted page means the order was free; Send Love amounts are never free, so refresh.
+      // No checkout destination means the order was free; Send Love amounts are never free, so refresh.
       queryClient.invalidateQueries({ queryKey: ['love-page', page.id] });
       setOpen(false);
       toast.success('Gift sent');
@@ -590,7 +591,7 @@ export default function LovePageView() {
             <Button fullWidth size="lg" loading={submitting} onClick={submit}>
               {buyerTotal > 0 ? `Pay ${formatPrice(buyerTotal, 'NGN')}` : 'Send love'}
             </Button>
-            <p className="text-center text-[10px] text-faint">Secure checkout with Paystack · Naira only</p>
+            <p className="text-center text-[10px] text-faint">Secure checkout with Bachs · Naira only</p>
           </div>
         }
       >
